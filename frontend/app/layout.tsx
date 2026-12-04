@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import AuthGate from "@/components/AuthGate";
 import Nav from "@/components/Nav";
 import "./globals.css";
 
@@ -11,10 +12,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="id">
       <body>
-        <div className="shell">
-          <Nav />
-          <main>{children}</main>
-        </div>
+        <AuthGate>
+          <div className="shell">
+            <Nav />
+            <main>{children}</main>
+          </div>
+        </AuthGate>
       </body>
     </html>
   );

@@ -124,6 +124,9 @@ class Statement(Base):
     status: Mapped[str] = mapped_column(String(32), default=StatementStatus.UPLOADED)
     error_message: Mapped[str | None] = mapped_column(Text)
     last_exported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Kebijakan retensi: PDF asli dihapus, data hasil ekstraksi tetap ada.
+    file_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    file_encrypted: Mapped[bool | None] = mapped_column(Boolean)
 
     transactions: Mapped[list[Transaction]] = relationship(
         back_populates="statement", cascade="all, delete-orphan", order_by="Transaction.seq"
@@ -218,7 +221,24 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(64))
     old_value: Mapped[str | None] = mapped_column(Text)
     new_value: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    actor: Mapped[str | None] = mapped_column(String(255))  # email/ID pengguna, "system", atau "local"
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class ErrorEvent(Base):
+    """Kesalahan yang perlu dipantau. Pesan sudah disensor dari token/kredensial."""
+
+    __tablename__ = "error_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    source: Mapped[str] = mapped_column(String(32))  # api / ingest / export / ai / retention
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    method: Mapped[str | None] = mapped_column(String(8))
+    path: Mapped[str | None] = mapped_column(String(255))
+    error_type: Mapped[str] = mapped_column(String(128))
+    message: Mapped[str] = mapped_column(Text)
+    entity: Mapped[str | None] = mapped_column(String(80))
 
 
 class AppSetting(Base):

@@ -1,4 +1,4 @@
-"""API Fira – Personal Financial Reconciliation System (Fase 1).
+"""API Fira – Personal Financial Reconciliation System.
 
 Nominal uang dikirim sebagai string desimal ("1234567.89") agar tidak ada
 pembulatan float di JSON.
@@ -6,17 +6,20 @@ pembulatan float di JSON.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app import google_auth
+from app import file_store, google_auth, retention
 from app.auth import require_user
 from app.config import get_settings
 from app.db import get_session
@@ -25,9 +28,11 @@ from app.export.sheets import GoogleSheetsBackend, SheetsBackend
 from app import ai_suggest, category_service
 from app.category_service import CategoryError
 from app.models import (
-    Category, ClassificationRule, ExportBatch, ReviewStatus, Statement, StatementStatus, Transaction,
+    AuditLog, Category, ClassificationRule, ErrorEvent, ExportBatch, ReviewStatus, Statement, StatementStatus,
+    Transaction,
 )
-from app.services import UploadError, accept_exception, delete_statement, ingest_pdf, selisih
+from app.security import configure_logging, install_middleware, record_error, redact
+from app.services import UploadError, accept_exception, audit, delete_statement, ingest_pdf, selisih
 
 
 class AcceptBody(BaseModel):
@@ -75,6 +80,10 @@ class SetCategoryBody(BaseModel):
 
 class IdsBody(BaseModel):
     ids: list[str] = []
+
+
+class RetentionBody(BaseModel):
+    days: int | None = None
 
 
 def tx_category(t: Transaction) -> dict:
@@ -137,6 +146,9 @@ def statement_summary(st: Statement) -> dict:
         "transaction_count": len(st.transactions),
         "open_exceptions": sum(1 for c in st.checks if not c.passed and c.severity == "error" and not c.accepted),
         "last_exported_at": st.last_exported_at,
+        "file_available": bool(st.file_path),
+        "file_encrypted": bool(st.file_encrypted),
+        "file_deleted_at": st.file_deleted_at,
     }
 
 
@@ -176,7 +188,26 @@ def get_ai_client() -> ai_suggest.AIClient:
 def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_backend,
                ai_client_dep: Callable[..., ai_suggest.AIClient] = get_ai_client) -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="Fira Reconciliation API", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        configure_logging()
+        problems = get_settings().startup_problems()
+        if problems:
+            raise RuntimeError("Konfigurasi tidak aman: " + " ".join(problems))
+        from app import db
+        db.init_engine()
+        with db._SessionLocal() as session:  # retensi dijalankan saat start; juga bisa manual
+            try:
+                retention.run(session)
+            except Exception as exc:  # pragma: no cover
+                record_error("retention", exc)
+        yield
+
+    app = FastAPI(title="Fira Reconciliation API", version="0.3.0", lifespan=lifespan,
+                  docs_url="/api/docs" if settings.auth_mode == "none" else None, redoc_url=None,
+                  openapi_url="/api/openapi.json" if settings.auth_mode == "none" else None)
+    install_middleware(app)
     app.add_middleware(
         CORSMiddleware, allow_origins=[settings.frontend_url], allow_credentials=True,
         allow_methods=["*"], allow_headers=["*"],
@@ -193,7 +224,13 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
         return st
 
     @app.get("/api/health")
-    def health():
+    def health(session: Session = Depends(get_session)):
+        # Publik untuk pemantauan uptime: tanpa detail konfigurasi.
+        try:
+            session.execute(select(1))
+        except Exception as exc:
+            record_error("api", exc, path="/api/health")
+            return Response('{"ok": false}', status_code=503, media_type="application/json")
         return {"ok": True}
 
     @app.post("/api/statements", dependencies=auth)
@@ -254,6 +291,7 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
             "transactions_total": session.scalar(select(func.count()).select_from(Transaction)),
             "categorization": dict(session.execute(
                 select(Transaction.review_status, func.count()).group_by(Transaction.review_status)).all()),
+            **_dashboard_totals(session, latest),
             "accounts": list(accounts.values()),
             "requires_review": attention,
             "google_connected": google_auth.is_connected(session),
@@ -379,7 +417,8 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
         try:
             return category_service.run_ai(session, client, body.ids or None)
         except ai_suggest.AISuggestionError as exc:
-            raise HTTPException(502, str(exc)) from exc
+            record_error("ai", exc)
+            raise HTTPException(502, redact(exc)) from exc
 
     # ---------- Google Sheets ----------
     @app.get("/api/google/status", dependencies=auth)
@@ -407,7 +446,8 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
             return RedirectResponse(f"{target}?google=denied")
         try:
             google_auth.finish_authorization(session, state, code)
-        except Exception:
+        except Exception as exc:
+            record_error("google", exc, path="/api/google/callback")
             return RedirectResponse(f"{target}?google=failed")
         return RedirectResponse(f"{target}?google=connected")
 
@@ -429,7 +469,7 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
         except export_service.NothingToExport as exc:
             raise HTTPException(409, str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(502, f"Ekspor gagal dan dapat dicoba ulang: {exc}") from exc
+            raise HTTPException(502, redact(f"Ekspor gagal dan dapat dicoba ulang: {exc}")) from exc
         return _batch(batch) | {"spreadsheet_url": google_auth.get_setting(session, "spreadsheet_url")}
 
     @app.get("/api/export/batches", dependencies=auth)
@@ -437,7 +477,158 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
         rows = session.scalars(select(ExportBatch).order_by(ExportBatch.started_at.desc()).limit(50)).all()
         return [_batch(b) for b in rows]
 
+    # ---------- File sumber ----------
+    @app.get("/api/statements/{statement_id}/file", dependencies=auth)
+    def statement_file(statement_id: int, session: Session = Depends(get_session)):
+        st = session.get(Statement, statement_id)
+        if st is None:
+            raise HTTPException(404, "Statement tidak ditemukan.")
+        try:
+            data = file_store.load(st.file_path, st.file_encrypted)
+        except file_store.FileUnavailable as exc:
+            raise HTTPException(410, str(exc)) from exc
+        audit(session, "statement", st.id, "file_downloaded")
+        session.commit()
+        safe = "".join(ch for ch in st.file_name if ch.isalnum() or ch in "._- ")[:120] or "statement.pdf"
+        return Response(data, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+
+    # ---------- Audit log ----------
+    @app.get("/api/audit", dependencies=auth)
+    def audit_log(entity_type: str | None = None, entity_id: str | None = None, action: str | None = None,
+                  before_id: int | None = None, limit: int = 100, session: Session = Depends(get_session)):
+        q = select(AuditLog)
+        if entity_type:
+            q = q.where(AuditLog.entity_type == entity_type)
+        if entity_id:
+            q = q.where(AuditLog.entity_id == entity_id)
+        if action:
+            q = q.where(AuditLog.action == action)
+        if before_id:
+            q = q.where(AuditLog.id < before_id)
+        rows = session.scalars(q.order_by(AuditLog.id.desc()).limit(max(1, min(limit, 500)))).all()
+
+        def val(v):
+            if v is None:
+                return None
+            try:
+                return json.loads(v)
+            except ValueError:
+                return v
+        return {
+            "entity_types": [r for (r,) in session.execute(select(AuditLog.entity_type).distinct())],
+            "items": [{"id": r.id, "created_at": r.created_at, "actor": r.actor, "entity_type": r.entity_type,
+                       "entity_id": r.entity_id, "action": r.action, "old": val(r.old_value),
+                       "new": val(r.new_value)} for r in rows],
+        }
+
+    # ---------- Monitoring ----------
+    @app.get("/api/monitoring", dependencies=auth)
+    def monitoring(session: Session = Depends(get_session)):
+        s = get_settings()
+        now = datetime.now(timezone.utc)
+        checks = []
+
+        def check(key, label, ok, detail, level="error"):
+            checks.append({"key": key, "label": label, "ok": bool(ok), "detail": detail, "level": level})
+
+        try:
+            session.execute(select(1))
+            check("database", "Database", True, s.database_url.split("://", 1)[0])
+        except Exception as exc:  # pragma: no cover
+            check("database", "Database", False, redact(exc))
+        try:
+            from pathlib import Path
+            d = Path(s.storage_dir)
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".write-test"
+            probe.write_bytes(b"ok")
+            probe.unlink()
+            check("storage", "Penyimpanan file", True, "dapat ditulis")
+        except Exception as exc:
+            check("storage", "Penyimpanan file", False, redact(exc))
+        check("encryption", "Enkripsi PDF tersimpan", file_store.encryption_enabled(),
+              "aktif (Fernet)" if file_store.encryption_enabled() else "APP_SECRET_KEY kosong: PDF disimpan tanpa enkripsi",
+              "warning")
+        check("auth", "Login", s.auth_mode == "supabase",
+              f"Supabase Auth{' + daftar email' if s.allowed_email_set else ' (semua akun proyek)'}"
+              if s.auth_mode == "supabase" else "AUTH_MODE=none: hanya aman di komputer sendiri", "warning")
+        check("https", "Frontend HTTPS", s.frontend_url.startswith("https://") or "localhost" in s.frontend_url
+              or "127.0.0.1" in s.frontend_url, s.frontend_url, "warning")
+        g_cfg = bool(s.google_client_id and s.google_client_secret and s.app_secret_key)
+        g_con = google_auth.is_connected(session)
+        check("google", "Google Sheets", g_cfg and g_con,
+              "terhubung" if g_con else ("belum terhubung" if g_cfg else "belum dikonfigurasi"), "warning")
+        days = retention.get_days(session)
+        check("retention", "Kebijakan retensi PDF", days is not None,
+              f"PDF dihapus {days} hari setelah ekspor" if days is not None else "PDF disimpan tanpa batas waktu",
+              "warning")
+
+        day_ago = now - timedelta(days=1)
+        month_ago = now - timedelta(days=30)
+        errors = session.scalars(select(ErrorEvent).order_by(ErrorEvent.id.desc()).limit(50)).all()
+        return {
+            "checks": checks,
+            "counts": {
+                "errors_24h": session.scalar(select(func.count()).select_from(ErrorEvent)
+                                             .where(ErrorEvent.created_at >= day_ago)),
+                "errors_30d": session.scalar(select(func.count()).select_from(ErrorEvent)
+                                             .where(ErrorEvent.created_at >= month_ago)),
+                "failed_statements": session.scalar(select(func.count()).select_from(Statement)
+                                                    .where(Statement.status == StatementStatus.FAILED)),
+                "failed_exports_30d": session.scalar(select(func.count()).select_from(ExportBatch).where(
+                    ExportBatch.status == "failed", ExportBatch.started_at >= month_ago)),
+                "running_exports": session.scalar(select(func.count()).select_from(ExportBatch)
+                                                  .where(ExportBatch.status == "running")),
+            },
+            "failed_statements": [statement_summary(st) for st in session.scalars(
+                select(Statement).where(Statement.status == StatementStatus.FAILED)
+                .order_by(Statement.uploaded_at.desc()).limit(20))],
+            "errors": [{"id": e.id, "created_at": e.created_at, "source": e.source, "request_id": e.request_id,
+                        "method": e.method, "path": e.path, "error_type": e.error_type, "message": e.message,
+                        "entity": e.entity} for e in errors],
+        }
+
+    # ---------- Retensi ----------
+    @app.get("/api/retention", dependencies=auth)
+    def retention_status(session: Session = Depends(get_session)):
+        return retention.run(session, dry_run=True)
+
+    @app.put("/api/retention", dependencies=auth)
+    def retention_set(body: RetentionBody, session: Session = Depends(get_session)):
+        try:
+            retention.set_days(session, body.days)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return retention.run(session, dry_run=True)
+
+    @app.post("/api/retention/run", dependencies=auth)
+    def retention_run(session: Session = Depends(get_session)):
+        return retention.run(session)
+
     return app
+
+
+def _dashboard_totals(session: Session, statements: list[Statement]) -> dict:
+    """Total mutasi dan ringkasan per kategori (hanya kategori final) dari statement yang terbaca."""
+    total_db = total_cr = Decimal("0")
+    by_cat: dict[str, dict] = {}
+    for st in statements:
+        for t in st.transactions:
+            if t.flag == "DB":
+                total_db += t.amount
+            else:
+                total_cr += t.amount
+            final = t.category is not None and t.review_status in ReviewStatus.FINAL
+            label = t.category.label if final else "Uncategorized"
+            row = by_cat.setdefault(label, {"label": label, "debit": Decimal("0"), "credit": Decimal("0"), "count": 0})
+            row["debit" if t.flag == "DB" else "credit"] += t.amount
+            row["count"] += 1
+    rows = sorted(by_cat.values(), key=lambda r: (r["label"] == "Uncategorized", -(r["debit"] + r["credit"])))
+    return {
+        "total_debit": _m(total_db), "total_credit": _m(total_cr),
+        "by_category": [{**r, "debit": _m(r["debit"]), "credit": _m(r["credit"])} for r in rows],
+    }
 
 
 def _batch(b: ExportBatch) -> dict:

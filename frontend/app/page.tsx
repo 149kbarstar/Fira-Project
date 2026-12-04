@@ -29,6 +29,8 @@ export default function DashboardPage() {
             <div className="card"><div className="k">Reconciled / Exported</div><div className="v ok">{(s.reconciled ?? 0) + (s.exported ?? 0)}</div></div>
             <div className="card"><div className="k">Requires Review</div><div className="v" style={{ color: "var(--warn)" }}>{s.requires_review ?? 0}</div></div>
             <div className="card"><div className="k">Gagal diproses</div><div className="v bad">{s.failed ?? 0}</div></div>
+            <div className="card"><div className="k">Total mutasi CR</div><div className="v mut-CR"><Money value={data.total_credit} /></div></div>
+            <div className="card"><div className="k">Total mutasi DB</div><div className="v mut-DB"><Money value={data.total_debit} /></div></div>
           </div>
 
           {data.transactions_total > 0 && (
@@ -43,6 +45,20 @@ export default function DashboardPage() {
               {(c.needs_review ?? 0) + (c.uncategorized ?? 0) > 0 && (
                 <p><Link href="/review">Review kategori →</Link></p>
               )}
+              <table className="t">
+                <thead><tr><th>Kategori</th><th className="num">Transaksi</th><th className="num">Mutasi CR</th><th className="num">Mutasi DB</th></tr></thead>
+                <tbody>
+                  {data.by_category.map((r) => (
+                    <tr key={r.label}>
+                      <td className={r.label === "Uncategorized" ? "muted" : ""}>{r.label}</td>
+                      <td className="num">{r.count}</td>
+                      <td className="num"><Money value={r.credit === "0.00" ? null : r.credit} flag="CR" /></td>
+                      <td className="num"><Money value={r.debit === "0.00" ? null : r.debit} flag="DB" /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="muted" style={{ fontSize: 12 }}>Saran yang belum disetujui dihitung sebagai Uncategorized.</p>
             </>
           )}
 

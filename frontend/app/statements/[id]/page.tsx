@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { CategoryCell, ErrorBox, Flag, Money, StatusPill } from "@/components/ui";
-import { api, postJson, type Check, type StatementDetail } from "@/lib/api";
+import { api, download, postJson, type Check, type StatementDetail } from "@/lib/api";
 import { dateId, dateTime, money, period } from "@/lib/format";
 
 function CheckRow({ check, statementId, onChange }: { check: Check; statementId: number; onChange: (d: StatementDetail) => void }) {
@@ -97,7 +97,21 @@ export default function StatementPage() {
           <h1>{st.product} · {st.account_number}</h1>
           <p className="sub">{period(st.period_start)} · {st.file_name} · {st.page_count} halaman</p>
         </div>
-        <div><StatusPill status={st.status} /></div>
+        <div style={{ textAlign: "right" }}>
+          <StatusPill status={st.status} />
+          <div style={{ marginTop: 8 }}>
+            {st.file_available ? (
+              <button className="btn ghost sm" onClick={() =>
+                download(`/api/statements/${st.id}/file`, st.file_name).catch((e) => setError(e.message))}>
+                Unduh PDF asli{st.file_encrypted ? " 🔒" : ""}
+              </button>
+            ) : (
+              <small className="muted">
+                PDF asli {st.file_deleted_at ? `dihapus ${dateTime(st.file_deleted_at)} (retensi)` : "tidak tersedia"}
+              </small>
+            )}
+          </div>
+        </div>
       </div>
 
       <dl className="meta panel">

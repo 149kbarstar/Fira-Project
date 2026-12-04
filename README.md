@@ -1,8 +1,9 @@
 # Fira – Personal Financial Reconciliation System
 
 Mengubah E-Statement bank (PDF) menjadi data transaksi terstruktur, memvalidasi
-saldo, mengategorikan transaksi, lalu mengekspornya ke Google Sheets. Status: **Fase 2**
-(upload → parsing → rekonsiliasi → kategorisasi → export Google Sheets + dashboard).
+saldo, mengategorikan transaksi, lalu mengekspornya ke Google Sheets. Status: **Fase 3**
+(upload → parsing → rekonsiliasi → kategorisasi → export Google Sheets, dashboard,
+audit log, monitoring, login, enkripsi, dan retensi file).
 
 Format yang didukung: **E-Statement BCA – Laporan Mutasi Rekening** (diuji pada
 Rekening Giro), PDF digital. OCR tidak diperlukan untuk format ini.
@@ -12,7 +13,7 @@ Rekening Giro), PDF digital. OCR tidak diperlukan untuk format ini.
 ```
 backend/   Python FastAPI: parser PDF, rekonsiliasi, database, ekspor Google Sheets
 frontend/  Next.js: dashboard, upload, review transaksi & exception, review kategori,
-           kategori & rules, ekspor, pengaturan
+           kategori & rules, ekspor, audit log, status sistem, pengaturan, login
 ```
 
 ## Menjalankan secara lokal
@@ -172,15 +173,67 @@ E-Statement asli **tidak disimpan di repo**. Untuk menguji dengan file asli:
 cd backend && FIRA_SAMPLE_PDF=/path/ke/statement.pdf ../.venv/bin/python -m pytest -q tests/test_real_sample.py
 ```
 
-## Deploy (belum dilakukan)
+## Keamanan, audit, dan monitoring (Fase 3)
 
-- Database: isi `DATABASE_URL` dengan Postgres Supabase (`postgresql+psycopg://…`).
-- Login: set `AUTH_MODE=supabase` dan `SUPABASE_URL` (atau `SUPABASE_JWT_SECRET`).
-  Backend sudah memverifikasi JWT Supabase; halaman login di frontend belum ada (Fase 3),
-  jadi saat ini jalankan dengan `AUTH_MODE=none` hanya di komputer sendiri.
-- Ubah `GOOGLE_REDIRECT_URI` dan `FRONTEND_URL` ke domain produksi.
+**Login.** Isi `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` di
+`frontend/.env.local`, dan di `backend/.env`:
 
-## Belum termasuk (fase berikutnya)
+```
+AUTH_MODE=supabase
+SUPABASE_URL=https://<project-ref>.supabase.co
+ALLOWED_EMAILS=anda@perusahaan.co.id
+APP_SECRET_KEY=<kunci Fernet>
+```
 
-- Login di frontend, monitoring, kebijakan retensi file – Fase 3
-- Bank/format lain, OCR untuk PDF hasil scan
+- Semua endpoint `/api/*` wajib membawa JWT Supabase, kecuali `/api/health` (hanya `{"ok": true}`)
+  dan callback OAuth Google (dilindungi parameter `state`). Ada test yang memeriksa setiap route.
+- `ALLOWED_EMAILS` membatasi siapa yang boleh masuk, karena JWT yang valid saja belum
+  berarti akun itu berwenang. Matikan pendaftaran mandiri di Supabase (Authentication → Sign In / Providers),
+  lalu buat akun lewat dashboard Supabase.
+- Halaman login mendukung email + kata sandi atau link login lewat email.
+- Pada `AUTH_MODE=supabase`, backend **menolak berjalan** jika `APP_SECRET_KEY` atau kunci verifikasi JWT kosong.
+  Dokumentasi API (`/api/docs`) hanya tersedia pada mode lokal.
+
+**Data tersimpan.**
+
+- PDF asli dienkripsi (Fernet: AES-128-CBC + HMAC-SHA256) dengan `APP_SECRET_KEY` sebelum ditulis
+  ke disk. Nama file berupa hash, bukan nama asli. PDF bisa diunduh lagi dari halaman detail statement
+  (tercatat di audit log). Jangan mengganti `APP_SECRET_KEY` setelah dipakai.
+- Token Google disimpan terenkripsi dengan kunci yang sama.
+- Database Supabase Postgres sudah terenkripsi saat tersimpan; aktifkan backup harian di Supabase.
+
+**Retensi PDF** (Pengaturan → Retensi PDF asli). PDF asli dihapus N hari setelah statement
+diekspor. Pemeriksaan berjalan setiap backend dijalankan, atau lewat tombol "Hapus sekarang".
+Data transaksi, rekonsiliasi, kategori, sidik file (SHA-256), dan audit log tetap disimpan.
+Statement yang belum diekspor tidak pernah dihapus otomatis. Default: disimpan tanpa batas waktu.
+
+**Audit log** (menu Audit Log). Mencatat upload, penggantian, dan penghapusan statement;
+exception yang diterima; perubahan kategori, rule, dan persetujuan; ekspor; unduhan PDF; penghapusan
+karena retensi; serta perubahan pengaturan. Setiap catatan menyimpan pelakunya (email login,
+`local`, atau `system`).
+
+**Monitoring** (menu Status Sistem).
+
+- Pemeriksaan: database, folder penyimpanan, enkripsi, mode login, HTTPS, Google, dan retensi.
+- Jumlah error, statement gagal, dan ekspor gagal; daftar error terbaru.
+- Setiap request mendapat `X-Request-ID`. Error tak terduga dibalas 500 berisi kode referensi saja,
+  tanpa detail internal. Detailnya dicatat di tabel `error_events` dan di log server.
+- Token, JWT, kunci API, dan parameter OAuth disensor sebelum masuk log maupun `error_events`.
+- `/api/health` mengecek koneksi database dan bisa dipakai untuk uptime monitor.
+
+**Header keamanan.** Semua respons membawa `nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, dan `Cache-Control: no-store` untuk API. HSTS dikirim di balik HTTPS.
+
+## Deploy
+
+1. Database: isi `DATABASE_URL` dengan Postgres Supabase (`postgresql+psycopg://…`).
+2. Backend (mis. Cloud Run / Render / Fly): set variabel di atas, `FRONTEND_URL=https://…`, dan
+   `GOOGLE_REDIRECT_URI=https://<backend>/api/google/callback`. `STORAGE_DIR` harus berupa volume
+   persisten.
+3. Frontend (Vercel): `NEXT_PUBLIC_API_URL=https://<backend>` dan variabel Supabase.
+4. Buka **Status Sistem**: semua pemeriksaan harus ✓, kecuali yang memang sengaja dimatikan.
+
+## Belum termasuk
+
+- OCR untuk PDF hasil scan (format BCA digital tidak memerlukannya)
+- Bank/format lain

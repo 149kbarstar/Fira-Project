@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     auth_mode: str = "none"
     supabase_jwt_secret: str = ""
     supabase_url: str = ""
+    # Daftar email (dipisah koma) yang boleh login. Kosong = semua akun Supabase proyek ini.
+    allowed_emails: str = ""
 
     max_upload_mb: int = 20
 
@@ -38,6 +40,22 @@ class Settings(BaseSettings):
     # jadi harus diaktifkan secara sadar oleh pemilik data. Kredensial: `ant auth login` atau ANTHROPIC_API_KEY.
     ai_suggestions_enabled: bool = False
     ai_model: str = "claude-opus-5-5"
+
+    @property
+    def allowed_email_set(self) -> set[str]:
+        return {e.strip().lower() for e in self.allowed_emails.split(",") if e.strip()}
+
+    def startup_problems(self) -> list[str]:
+        """Konfigurasi yang tidak aman untuk produksi. Mode supabase menolak berjalan jika ada."""
+        problems = []
+        if self.auth_mode == "supabase":
+            if not self.app_secret_key:
+                problems.append("APP_SECRET_KEY wajib diisi pada AUTH_MODE=supabase (enkripsi PDF dan token).")
+            if not (self.supabase_url or self.supabase_jwt_secret):
+                problems.append("SUPABASE_URL atau SUPABASE_JWT_SECRET wajib diisi pada AUTH_MODE=supabase.")
+        elif self.auth_mode != "none":
+            problems.append(f"AUTH_MODE tidak dikenal: {self.auth_mode}")
+        return problems
 
 
 @lru_cache

@@ -15,6 +15,7 @@ from app.export.layout import SheetSpec, build_workbook
 from app.export.sheets import SheetsBackend, ensure_spreadsheet, write_workbook
 from app.google_auth import get_setting, set_setting
 from app.models import ExportBatch, Statement, StatementStatus
+from app.security import record_error, redact
 from app.services import audit
 
 
@@ -108,7 +109,8 @@ def run_export(session: Session, backend: SheetsBackend, force: bool = False) ->
         spreadsheet, rows = write_workbook(backend, spreadsheet, specs)
     except Exception as exc:
         batch.status = "failed"
-        batch.error = f"{type(exc).__name__}: {exc}"[:2000]
+        batch.error = redact(f"{type(exc).__name__}: {exc}")[:2000]
+        record_error("export", exc, entity=f"export_batch:{batch.id}")
         batch.finished_at = datetime.now(timezone.utc)
         audit(session, "export_batch", batch.id, "failed", new={"error": batch.error})
         session.commit()

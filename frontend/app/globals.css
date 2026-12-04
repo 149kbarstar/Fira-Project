@@ -107,3 +107,14 @@ td.child { padding-left: 28px; }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
 table.t select { max-width: 200px; }
 table.t td.desc { min-width: 260px; }
+
+.login { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.login form { width: 360px; display: flex; flex-direction: column; gap: 10px; }
+.login label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+input[type=email], input[type=password] { font: inherit; padding: 7px 9px; border: 1px solid var(--grid); border-radius: 6px; }
+.nav .who { margin-top: 18px; padding: 12px 20px 0; border-top: 1px solid var(--grid); display: flex; flex-direction: column; gap: 6px; }
+.nav .who small { color: var(--muted); overflow-wrap: anywhere; }
+pre.json { margin: 0; font-size: 11px; white-space: pre-wrap; word-break: break-word; max-width: 420px; max-height: 160px; overflow: auto; }
+.check-ok { color: var(--cr); font-weight: 700; }
+.check-warn { color: var(--warn); font-weight: 700; }
+.check-err { color: var(--db); font-weight: 700; }

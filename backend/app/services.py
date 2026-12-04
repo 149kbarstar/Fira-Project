@@ -7,15 +7,16 @@ import io
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import file_store
 from app.config import get_settings
 from app.models import AuditLog, Statement, StatementStatus, Transaction, ValidationResult
 from app.parsers.bca_giro import StatementFormatError, parse_statement
 from app.reconcile import ERROR, reconcile
+from app.security import current_actor, record_error
 
 
 class UploadError(Exception):
@@ -48,6 +49,7 @@ def audit(session: Session, entity_type: str, entity_id: str | int, action: str,
         entity_type=entity_type, entity_id=str(entity_id), action=action,
         old_value=json.dumps(old, default=str) if old is not None else None,
         new_value=json.dumps(new, default=str) if new is not None else None,
+        actor=current_actor.get(),
     ))
 
 
@@ -81,23 +83,27 @@ def ingest_pdf(session: Session, file_name: str, data: bytes, replace: bool = Fa
         session.delete(existing)  # percobaan ulang file yang sebelumnya gagal
         session.flush()
 
-    storage = Path(settings.storage_dir)
-    storage.mkdir(parents=True, exist_ok=True)
-    path = storage / f"{file_hash}.pdf"
-    path.write_bytes(data)
+    path, encrypted = file_store.save(file_hash, data)
 
     statement = Statement(
-        file_name=file_name, file_hash=file_hash, file_path=str(path), status=StatementStatus.PROCESSING,
+        file_name=file_name, file_hash=file_hash, file_path=str(path), file_encrypted=encrypted,
+        status=StatementStatus.PROCESSING,
     )
 
     try:
         parsed = parse_statement(io.BytesIO(data))
-    except StatementFormatError as exc:
+    except Exception as exc:
+        # PDF rusak/terpotong bisa memicu error apa pun dari pdfplumber; jangan jadi 500.
+        if isinstance(exc, StatementFormatError):
+            message = str(exc)
+        else:
+            message = "PDF tidak dapat dibaca (rusak, terpotong, atau terenkripsi)."
+            record_error("ingest", exc, entity=f"file:{file_hash[:12]}")
         statement.status = StatementStatus.FAILED
-        statement.error_message = str(exc)
+        statement.error_message = message
         session.add(statement)
         session.flush()
-        audit(session, "statement", statement.id, "ingest_failed", new={"file": file_name, "error": str(exc)})
+        audit(session, "statement", statement.id, "ingest_failed", new={"file": file_name, "error": message})
         session.commit()
         return statement
 
@@ -105,13 +111,12 @@ def ingest_pdf(session: Session, file_name: str, data: bytes, replace: bool = Fa
     conflict = session.scalar(select(Statement).where(Statement.statement_key == key))
     if conflict is not None:
         if not replace:
-            path.unlink(missing_ok=True)  # file baru tidak disimpan jika ditolak
+            file_store.delete(str(path))  # file baru tidak disimpan jika ditolak
             raise PeriodConflict(conflict)
         audit(session, "statement", conflict.id, "replaced",
               old={"key": key, "file": conflict.file_name, "file_hash": conflict.file_hash},
               new={"file": file_name, "file_hash": file_hash})
-        if conflict.file_path:
-            Path(conflict.file_path).unlink(missing_ok=True)
+        file_store.delete(conflict.file_path)
         session.delete(conflict)
         session.flush()
 
@@ -191,8 +196,7 @@ def accept_exception(session: Session, statement: Statement, check_id: int, note
 
 
 def delete_statement(session: Session, statement: Statement) -> None:
-    if statement.file_path:
-        Path(statement.file_path).unlink(missing_ok=True)
+    file_store.delete(statement.file_path)
     audit(session, "statement", statement.id, "deleted",
           old={"key": statement.statement_key, "file": statement.file_name})
     session.delete(statement)

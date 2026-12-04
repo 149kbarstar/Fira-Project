@@ -1,3 +1,5 @@
+import { accessToken, supabase } from "@/lib/supabase";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export type Check = {
@@ -73,6 +75,9 @@ export type StatementSummary = {
   transaction_count: number;
   open_exceptions: number;
   last_exported_at: string | null;
+  file_available: boolean;
+  file_encrypted: boolean;
+  file_deleted_at: string | null;
 };
 
 export type StatementDetail = StatementSummary & { transactions: Tx[]; checks: Check[] };
@@ -82,6 +87,9 @@ export type Dashboard = {
   by_status: Record<string, number>;
   transactions_total: number;
   categorization: Partial<Record<ReviewStatus, number>>;
+  total_debit: string;
+  total_credit: string;
+  by_category: { label: string; debit: string; credit: string; count: number }[];
   accounts: StatementSummary[];
   requires_review: StatementSummary[];
   google_connected: boolean;
@@ -150,16 +158,55 @@ export type SetCategoryResult = {
 };
 export type AiStatus = { enabled: boolean; model: string; sends: string[] };
 
+export type AuditItem = {
+  id: number;
+  created_at: string;
+  actor: string | null;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  old: unknown;
+  new: unknown;
+};
+export type AuditPage = { entity_types: string[]; items: AuditItem[] };
+
+export type HealthCheck = { key: string; label: string; ok: boolean; detail: string; level: "error" | "warning" };
+export type ErrorEventRow = {
+  id: number;
+  created_at: string;
+  source: string;
+  request_id: string | null;
+  method: string | null;
+  path: string | null;
+  error_type: string;
+  message: string;
+  entity: string | null;
+};
+export type Monitoring = {
+  checks: HealthCheck[];
+  counts: { errors_24h: number; errors_30d: number; failed_statements: number; failed_exports_30d: number; running_exports: number };
+  failed_statements: StatementSummary[];
+  errors: ErrorEventRow[];
+};
+export type RetentionPlan = {
+  retention_days: number | null;
+  dry_run: boolean;
+  statements: { id: number; statement_key: string | null; file_name: string; last_exported_at: string }[];
+};
+
 export class ApiError extends Error {
   constructor(public status: number, message: string, public detail?: unknown) {
     super(message);
   }
 }
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  const token = await accessToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
+    res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init, headers });
   } catch {
     throw new ApiError(0, `Backend tidak dapat dihubungi di ${API_URL}. Pastikan server API berjalan.`);
   }
@@ -174,9 +221,26 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* respons bukan JSON */
     }
+    if (res.status === 401 && supabase) await supabase.auth.signOut(); // sesi habis: kembali ke login
     throw new ApiError(res.status, message, detail);
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await request(path, init)).json() as Promise<T>;
+}
+
+/** Unduh file (mis. PDF asli) dengan header login, lalu simpan lewat browser. */
+export async function download(path: string, fallbackName: string): Promise<void> {
+  const res = await request(path);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export const postJson = <T,>(path: string, body: unknown) =>
@@ -191,3 +255,4 @@ const sendJson = <T,>(method: string, path: string, body?: unknown) =>
 
 export const patchJson = <T,>(path: string, body: unknown) => sendJson<T>("PATCH", path, body);
 export const del = <T,>(path: string) => sendJson<T>("DELETE", path);
+export const putJson = <T,>(path: string, body: unknown) => sendJson<T>("PUT", path, body);

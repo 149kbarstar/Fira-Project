@@ -8,6 +8,7 @@ Worksheet:
   ditumpuk berurutan (tanggal, keterangan, CBG, mutasi, CR/DB, saldo, halaman)
   dengan ringkasan rekonsiliasi di bawah setiap periode.
 - "Transaction": satu baris per transaksi, debit dan kredit di kolom terpisah.
+- "Categorization": transaksi beserta kategori, metode, skor, dan status review.
 - "Saldo": satu baris per statement (saldo awal/akhir, total mutasi, status).
 """
 
@@ -17,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from app.models import Statement, StatementStatus
+from app.models import ReviewStatus, Statement, StatementStatus, Transaction
 from app.parsers.bca_giro import MONTHS
 
 STATUS_LABEL = {
@@ -120,22 +121,68 @@ def build_account_sheet(statements: list[Statement]) -> SheetSpec:
     return spec
 
 
+REVIEW_LABEL = {
+    ReviewStatus.AUTO_APPROVED: "Otomatis",
+    ReviewStatus.APPROVED: "Disetujui",
+    ReviewStatus.NEEDS_REVIEW: "Perlu Review",
+    ReviewStatus.UNCATEGORIZED: "Uncategorized",
+}
+METHOD_LABEL = {
+    "rule": "Rule", "historical_exact": "Histori (persis)", "historical_similar": "Histori (mirip)",
+    "ai": "Saran AI", "manual": "Manual",
+}
+
+
+def category_parts(t: Transaction) -> tuple[str, str]:
+    """(Kategori, Subkategori). Saran yang belum disetujui tidak ditampilkan sebagai kategori."""
+    if t.category is None or t.review_status not in ReviewStatus.FINAL:
+        return "Uncategorized", ""
+    if t.category.parent is not None:
+        return t.category.parent.name, t.category.name
+    return t.category.name, ""
+
+
 def build_transaction_sheet(statements: list[Statement]) -> SheetSpec:
     spec = SheetSpec(
         title="Transaction", money_cols=[5, 6, 8], date_cols=[3], center_cols=[3, 7, 9],
         flag_col=7, colored_cols=[5, 6], frozen_rows=1,
-        col_widths=[170, 130, 100, 95, 520, 130, 130, 60, 140, 50, 120],
+        col_widths=[170, 130, 100, 95, 520, 130, 130, 60, 140, 50, 120, 160, 200],
     )
     spec.header_rows.append(spec.add([
         "Transaction ID", "Statement ID", "No. Rekening", "Tanggal", "Keterangan",
-        "Debit (DB)", "Kredit (CR)", "CR/DB", "Saldo", "Hal.", "Status Statement",
+        "Debit (DB)", "Kredit (CR)", "CR/DB", "Saldo", "Hal.", "Status Statement", "Kategori", "Subkategori",
     ]))
     for st in sorted(statements, key=lambda s: (s.account_number, s.period_start)):
         for t in st.transactions:
             spec.add([
                 t.id, st.statement_key, st.account_number, t.tx_date, t.description,
                 t.debit, t.credit, t.flag, t.running_balance, t.source_page,
-                STATUS_LABEL.get(st.status, st.status.upper()),
+                STATUS_LABEL.get(st.status, st.status.upper()), *category_parts(t),
+            ])
+    return spec
+
+
+def build_categorization_sheet(statements: list[Statement]) -> SheetSpec:
+    spec = SheetSpec(
+        title="Categorization", money_cols=[5], date_cols=[1], center_cols=[1, 6, 9, 10],
+        flag_col=6, colored_cols=[5], frozen_rows=1,
+        col_widths=[170, 95, 460, 300, 130, 60, 60, 160, 200, 130, 60, 120, 320],
+    )
+    spec.header_rows.append(spec.add([
+        "Transaction ID", "Tanggal", "Keterangan", "Normalized Description", "No. Rekening", "Mutasi", "CR/DB",
+        "Kategori", "Subkategori", "Metode", "Skor", "Status", "Catatan",
+    ]))
+    for st in sorted(statements, key=lambda s: (s.account_number, s.period_start)):
+        for t in st.transactions:
+            kategori, sub = category_parts(t)
+            suggestion = ""
+            if t.review_status == ReviewStatus.NEEDS_REVIEW and t.category is not None:
+                suggestion = f"Saran: {t.category.label}. "
+            spec.add([
+                t.id, t.tx_date, t.description, t.normalized_description or "", st.account_number,
+                t.amount, t.flag, kategori, sub, METHOD_LABEL.get(t.classification_method or "", ""),
+                "" if t.confidence_score is None else f"{t.confidence_score:.2f}",
+                REVIEW_LABEL.get(t.review_status, t.review_status), suggestion + (t.classification_note or ""),
             ])
     return spec
 
@@ -168,5 +215,6 @@ def build_workbook(statements: list[Statement]) -> list[SheetSpec]:
         by_account.setdefault(st.account_number, []).append(st)
     sheets = [build_account_sheet(sts) for _, sts in sorted(by_account.items())]
     sheets.append(build_transaction_sheet(statements))
+    sheets.append(build_categorization_sheet(statements))
     sheets.append(build_saldo_sheet(statements))
     return sheets

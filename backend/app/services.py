@@ -159,9 +159,13 @@ def ingest_pdf(session: Session, file_name: str, data: bytes, replace: bool = Fa
     refresh_status(statement)
     session.add(statement)
     session.flush()
+
+    from app import categorize  # impor lokal: categorize tidak bergantung pada services
+    category_counts = categorize.apply(session, statement.transactions)
+
     audit(session, "statement", statement.id, "ingested", new={
         "key": key, "file": file_name, "transactions": len(parsed.transactions), "status": statement.status,
-        "notes": parsed.notes,
+        "notes": parsed.notes, "categorization": category_counts,
     })
     session.commit()
     return statement

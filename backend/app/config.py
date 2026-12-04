@@ -34,6 +34,11 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 20
 
+    # Saran kategori dari Claude. Mengirim keterangan transaksi + arah DB/CR ke API Anthropic,
+    # jadi harus diaktifkan secara sadar oleh pemilik data. Kredensial: `ant auth login` atau ANTHROPIC_API_KEY.
+    ai_suggestions_enabled: bool = False
+    ai_model: str = "claude-opus-5-5"
+
 
 @lru_cache
 def get_settings() -> Settings:

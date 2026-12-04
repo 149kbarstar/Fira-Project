@@ -22,12 +22,83 @@ from app.config import get_settings
 from app.db import get_session
 from app.export import service as export_service
 from app.export.sheets import GoogleSheetsBackend, SheetsBackend
-from app.models import ExportBatch, Statement, StatementStatus, Transaction
+from app import ai_suggest, category_service
+from app.category_service import CategoryError
+from app.models import (
+    Category, ClassificationRule, ExportBatch, ReviewStatus, Statement, StatementStatus, Transaction,
+)
 from app.services import UploadError, accept_exception, delete_statement, ingest_pdf, selisih
 
 
 class AcceptBody(BaseModel):
     note: str
+
+
+class CategoryBody(BaseModel):
+    name: str
+    parent_id: int | None = None
+    direction: str = "ANY"
+
+
+class CategoryPatch(BaseModel):
+    name: str | None = None
+    direction: str | None = None
+    active: bool | None = None
+
+
+class RuleBody(BaseModel):
+    pattern: str
+    match_type: str = "contains"
+    direction: str = "ANY"
+    category_id: int
+    priority: int = 100
+
+
+class RulePatch(BaseModel):
+    pattern: str | None = None
+    match_type: str | None = None
+    direction: str | None = None
+    category_id: int | None = None
+    priority: int | None = None
+    active: bool | None = None
+
+
+class RuleTestBody(BaseModel):
+    pattern: str
+    match_type: str = "contains"
+    direction: str = "ANY"
+
+
+class SetCategoryBody(BaseModel):
+    category_id: int
+
+
+class IdsBody(BaseModel):
+    ids: list[str] = []
+
+
+def tx_category(t: Transaction) -> dict:
+    return {
+        "normalized_description": t.normalized_description,
+        "category_id": t.category_id,
+        "category_label": t.category.label if t.category else None,
+        "classification_method": t.classification_method,
+        "confidence_score": t.confidence_score,
+        "review_status": t.review_status,
+        "classification_note": t.classification_note,
+        "matched_rule_id": t.matched_rule_id,
+    }
+
+
+def category_json(c: Category, usage: int = 0) -> dict:
+    return {"id": c.id, "name": c.name, "label": c.label, "parent_id": c.parent_id,
+            "direction": c.direction, "active": c.active, "usage": usage}
+
+
+def rule_json(r: ClassificationRule) -> dict:
+    return {"id": r.id, "pattern": r.pattern, "match_type": r.match_type, "direction": r.direction,
+            "category_id": r.category_id, "category_label": r.category.label if r.category else None,
+            "priority": r.priority, "active": r.active, "created_at": r.created_at}
 
 
 class ExportBody(BaseModel):
@@ -78,6 +149,7 @@ def statement_detail(st: Statement) -> dict:
         "balance_checked": t.printed_balance is not None,
         "balance_ok": None if t.printed_balance is None else t.printed_balance == t.running_balance,
         "source_page": t.source_page,
+        **tx_category(t),
     } for t in st.transactions]
     data["checks"] = [{
         "id": c.id, "code": c.code, "label": c.label, "severity": c.severity, "passed": c.passed,
@@ -94,7 +166,15 @@ def get_sheets_backend(session: Session = Depends(get_session)) -> SheetsBackend
         raise HTTPException(409, str(exc)) from exc
 
 
-def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_backend) -> FastAPI:
+def get_ai_client() -> ai_suggest.AIClient:
+    try:
+        return ai_suggest.default_client()
+    except ai_suggest.AISuggestionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_backend,
+               ai_client_dep: Callable[..., ai_suggest.AIClient] = get_ai_client) -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Fira Reconciliation API", version="0.1.0")
     app.add_middleware(
@@ -172,11 +252,134 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
             "statements_total": sum(by_status.values()),
             "by_status": by_status,
             "transactions_total": session.scalar(select(func.count()).select_from(Transaction)),
+            "categorization": dict(session.execute(
+                select(Transaction.review_status, func.count()).group_by(Transaction.review_status)).all()),
             "accounts": list(accounts.values()),
             "requires_review": attention,
             "google_connected": google_auth.is_connected(session),
             "spreadsheet_url": google_auth.get_setting(session, "spreadsheet_url"),
         }
+
+    # ---------- Kategori & rule ----------
+    def _cat(session: Session, cid: int) -> Category:
+        c = session.get(Category, cid)
+        if c is None:
+            raise HTTPException(404, "Kategori tidak ditemukan.")
+        return c
+
+    def _rule(session: Session, rid: int) -> ClassificationRule:
+        r = session.get(ClassificationRule, rid)
+        if r is None:
+            raise HTTPException(404, "Rule tidak ditemukan.")
+        return r
+
+    @app.get("/api/categories", dependencies=auth)
+    def list_categories(session: Session = Depends(get_session)):
+        usage = dict(session.execute(
+            select(Transaction.category_id, func.count()).where(Transaction.category_id.is_not(None))
+            .group_by(Transaction.category_id)).all())
+        cats = session.scalars(select(Category)).all()
+        ordered = sorted(cats, key=lambda c: (c.parent.name if c.parent else c.name, c.parent_id is not None, c.name))
+        return [category_json(c, usage.get(c.id, 0)) for c in ordered]
+
+    @app.post("/api/categories", dependencies=auth)
+    def create_category(body: CategoryBody, session: Session = Depends(get_session)):
+        try:
+            return category_json(category_service.create_category(session, body.name, body.parent_id, body.direction))
+        except CategoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.patch("/api/categories/{cid}", dependencies=auth)
+    def patch_category(cid: int, body: CategoryPatch, session: Session = Depends(get_session)):
+        try:
+            return category_json(category_service.update_category(
+                session, _cat(session, cid), name=body.name, direction=body.direction, active=body.active))
+        except CategoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/rules", dependencies=auth)
+    def list_rules(session: Session = Depends(get_session)):
+        rows = session.scalars(select(ClassificationRule).order_by(ClassificationRule.priority, ClassificationRule.id))
+        return [rule_json(r) for r in rows]
+
+    @app.post("/api/rules", dependencies=auth)
+    def create_rule(body: RuleBody, session: Session = Depends(get_session)):
+        try:
+            return rule_json(category_service.create_rule(session, **body.model_dump()))
+        except CategoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.patch("/api/rules/{rid}", dependencies=auth)
+    def patch_rule(rid: int, body: RulePatch, session: Session = Depends(get_session)):
+        try:
+            return rule_json(category_service.update_rule(session, _rule(session, rid), **body.model_dump()))
+        except CategoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/api/rules/{rid}", dependencies=auth)
+    def delete_rule(rid: int, session: Session = Depends(get_session)):
+        category_service.delete_rule(session, _rule(session, rid))
+        return {"deleted": rid}
+
+    @app.post("/api/rules/test", dependencies=auth)
+    def test_rule(body: RuleTestBody, session: Session = Depends(get_session)):
+        try:
+            return category_service.test_rule(session, body.pattern, body.match_type, body.direction)
+        except CategoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    # ---------- Review kategori transaksi ----------
+    @app.get("/api/transactions", dependencies=auth)
+    def list_transactions(review_status: str | None = None, statement_id: int | None = None,
+                          session: Session = Depends(get_session)):
+        q = select(Transaction, Statement.account_number).join(Statement)
+        if review_status:
+            q = q.where(Transaction.review_status.in_(review_status.split(",")))
+        if statement_id:
+            q = q.where(Transaction.statement_id == statement_id)
+        rows = session.execute(q.order_by(Transaction.tx_date, Transaction.id).limit(1000)).all()
+        return [{
+            "id": t.id, "statement_id": t.statement_id, "account_number": acct, "date": t.tx_date,
+            "description": t.description, "amount": _m(t.amount), "flag": t.flag, **tx_category(t),
+        } for t, acct in rows]
+
+    def _tx(session: Session, tx_id: str) -> Transaction:
+        t = session.get(Transaction, tx_id)
+        if t is None:
+            raise HTTPException(404, "Transaksi tidak ditemukan.")
+        return t
+
+    @app.post("/api/transactions/{tx_id}/category", dependencies=auth)
+    def set_category(tx_id: str, body: SetCategoryBody, session: Session = Depends(get_session)):
+        tx = _tx(session, tx_id)
+        try:
+            result = category_service.approve(session, tx, body.category_id)
+        except CategoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        session.refresh(tx)
+        return {"transaction": {"id": tx.id, **tx_category(tx)}, **result}
+
+    @app.post("/api/transactions/approve-suggestions", dependencies=auth)
+    def approve_suggestions(body: IdsBody, session: Session = Depends(get_session)):
+        return {"approved": category_service.approve_suggestions(session, body.ids)}
+
+    @app.post("/api/categorize/rerun", dependencies=auth)
+    def rerun(session: Session = Depends(get_session)):
+        return category_service.recategorize(session)
+
+    @app.get("/api/ai/status", dependencies=auth)
+    def ai_status():
+        s = get_settings()
+        return {"enabled": s.ai_suggestions_enabled, "model": s.ai_model,
+                "sends": ["keterangan transaksi", "arah DB/CR", "daftar kategori"]}
+
+    @app.post("/api/ai/suggest", dependencies=auth)
+    def ai_suggest_endpoint(body: IdsBody, session: Session = Depends(get_session),
+                            client: ai_suggest.AIClient = Depends(ai_client_dep)):
+        try:
+            return category_service.run_ai(session, client, body.ids or None)
+        except ai_suggest.AISuggestionError as exc:
+            raise HTTPException(502, str(exc)) from exc
 
     # ---------- Google Sheets ----------
     @app.get("/api/google/status", dependencies=auth)

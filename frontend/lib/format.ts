@@ -40,3 +40,25 @@ export const STATUS_LABEL: Record<string, string> = {
   exported: "Exported",
   failed: "Failed",
 };
+
+export const REVIEW_LABEL: Record<string, string> = {
+  auto_approved: "Otomatis",
+  approved: "Disetujui",
+  needs_review: "Perlu Review",
+  uncategorized: "Uncategorized",
+};
+
+export const METHOD_LABEL: Record<string, string> = {
+  rule: "Rule",
+  historical_exact: "Histori (persis)",
+  historical_similar: "Histori (mirip)",
+  ai: "Saran AI",
+  manual: "Manual",
+};
+
+export const MATCH_LABEL: Record<string, string> = {
+  contains: "mengandung",
+  starts_with: "diawali",
+  exact: "sama persis",
+  regex: "regex",
+};

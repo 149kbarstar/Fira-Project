@@ -14,7 +14,7 @@ from app.export.layout import SheetSpec
 
 SHEETS_EPOCH = date(1899, 12, 30)
 MANAGED_PREFIXES = ("Rek ",)
-MANAGED_TITLES = ("Transaction", "Saldo")
+MANAGED_TITLES = ("Transaction", "Categorization", "Saldo")
 
 HEADER_BG = {"red": 0.09, "green": 0.31, "blue": 0.65}
 SECTION_BG = {"red": 0.91, "green": 0.94, "blue": 0.99}

@@ -32,11 +32,17 @@ def load_statements(session: Session) -> tuple[list[Statement], list[Statement]]
 
 
 def idempotency_key(spreadsheet_id: str | None, statements: list[Statement]) -> str:
-    """Berubah hanya jika isi yang akan diekspor berubah."""
+    """Berubah hanya jika isi yang akan diekspor berubah (statement, exception, kategori)."""
     payload = [
-        (s.statement_key, s.file_hash, sorted((c.id, c.accepted) for c in s.checks))
+        (s.statement_key, s.file_hash, sorted((c.id, c.accepted) for c in s.checks),
+         [(t.id, t.category_id, t.review_status, t.classification_method, t.confidence_score)
+          for t in s.transactions],
+         )
         for s in sorted(statements, key=lambda s: s.statement_key)
     ]
+    # Nama kategori ikut menentukan isi spreadsheet.
+    names = sorted({(t.category.id, t.category.label) for s in statements for t in s.transactions if t.category})
+    payload.append(names)
     raw = json.dumps([spreadsheet_id or "", payload], sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()
 

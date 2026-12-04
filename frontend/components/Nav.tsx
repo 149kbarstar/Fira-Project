@@ -7,6 +7,8 @@ const ITEMS = [
   { href: "/", label: "Dashboard" },
   { href: "/upload", label: "Upload E-Statement" },
   { href: "/statements", label: "Transaksi & Rekonsiliasi" },
+  { href: "/review", label: "Review Kategori" },
+  { href: "/categories", label: "Kategori & Rules" },
   { href: "/export", label: "Export Google Sheets" },
   { href: "/settings", label: "Pengaturan" },
 ];
@@ -26,7 +28,6 @@ export default function Nav() {
           </Link>
         );
       })}
-      <span className="soon" title="Fase 2">Kategori &amp; Rules (Fase 2)</span>
     </nav>
   );
 }

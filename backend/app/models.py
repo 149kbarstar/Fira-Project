@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
-    Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, TypeDecorator, UniqueConstraint,
+    Boolean, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, TypeDecorator, UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -48,6 +48,48 @@ class StatementStatus:
     FAILED = "failed"
 
     EXPORTABLE = (RECONCILED, EXPORTED)
+
+
+class ReviewStatus:
+    AUTO_APPROVED = "auto_approved"  # aturan eksplisit / histori yang kuat
+    APPROVED = "approved"            # dikonfirmasi atau dikoreksi pengguna
+    NEEDS_REVIEW = "needs_review"    # ada saran, perlu konfirmasi
+    UNCATEGORIZED = "uncategorized"  # tidak ada kecocokan memadai
+
+    FINAL = (AUTO_APPROVED, APPROVED)
+
+
+class Category(Base):
+    __tablename__ = "categories"
+    __table_args__ = (UniqueConstraint("parent_id", "name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="RESTRICT"))
+    # Arah yang wajar untuk kategori ini: DB / CR / ANY. Dipakai untuk menyaring saran.
+    direction: Mapped[str] = mapped_column(String(3), default="ANY")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    parent: Mapped[Category | None] = relationship(remote_side="Category.id", lazy="joined")
+
+    @property
+    def label(self) -> str:
+        return f"{self.parent.name} › {self.name}" if self.parent else self.name
+
+
+class ClassificationRule(Base):
+    __tablename__ = "classification_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    pattern: Mapped[str] = mapped_column(String(255))
+    match_type: Mapped[str] = mapped_column(String(16))  # contains / starts_with / exact / regex
+    direction: Mapped[str] = mapped_column(String(3), default="ANY")  # DB / CR / ANY
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id", ondelete="CASCADE"))
+    priority: Mapped[int] = mapped_column(Integer, default=100)  # kecil = diperiksa lebih dulu
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    category: Mapped[Category] = relationship(lazy="joined")
 
 
 class Statement(Base):
@@ -109,8 +151,18 @@ class Transaction(Base):
     printed_balance: Mapped[Decimal | None] = mapped_column(Money)  # saldo yang dicetak bank, jika ada
     running_balance: Mapped[Decimal] = mapped_column(Money)  # saldo hasil hitung, selalu ada
     source_page: Mapped[int] = mapped_column(Integer)
-    category_id: Mapped[int | None] = mapped_column(Integer)  # Fase 2
-    review_status: Mapped[str] = mapped_column(String(32), default="pending")
+    # ---- Kategorisasi (Fase 2) ----
+    normalized_description: Mapped[str | None] = mapped_column(Text)
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"))
+    # rule / historical_exact / historical_similar / ai / manual
+    classification_method: Mapped[str | None] = mapped_column(String(32))
+    # Hanya untuk metode berbasis skor (historical_similar, ai). Bukan probabilitas akurasi.
+    confidence_score: Mapped[float | None] = mapped_column(Float)
+    matched_rule_id: Mapped[int | None] = mapped_column(Integer)
+    classification_note: Mapped[str | None] = mapped_column(Text)
+    review_status: Mapped[str] = mapped_column(String(32), default=ReviewStatus.UNCATEGORIZED)
+
+    category: Mapped[Category | None] = relationship(lazy="joined")
 
     statement: Mapped[Statement] = relationship(back_populates="transactions")
 

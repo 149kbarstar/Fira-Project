@@ -15,6 +15,7 @@ export default function DashboardPage() {
   }, []);
 
   const s = data?.by_status ?? {};
+  const c = data?.categorization ?? {};
   return (
     <>
       <h1>Dashboard</h1>
@@ -29,6 +30,21 @@ export default function DashboardPage() {
             <div className="card"><div className="k">Requires Review</div><div className="v" style={{ color: "var(--warn)" }}>{s.requires_review ?? 0}</div></div>
             <div className="card"><div className="k">Gagal diproses</div><div className="v bad">{s.failed ?? 0}</div></div>
           </div>
+
+          {data.transactions_total > 0 && (
+            <>
+              <h2>Kategorisasi transaksi</h2>
+              <div className="cards">
+                <div className="card"><div className="k">Otomatis (rule/histori)</div><div className="v ok">{c.auto_approved ?? 0}</div></div>
+                <div className="card"><div className="k">Disetujui manual</div><div className="v">{c.approved ?? 0}</div></div>
+                <div className="card"><div className="k">Perlu Review</div><div className="v" style={{ color: "var(--warn)" }}>{c.needs_review ?? 0}</div></div>
+                <div className="card"><div className="k">Uncategorized</div><div className="v muted">{c.uncategorized ?? 0}</div></div>
+              </div>
+              {(c.needs_review ?? 0) + (c.uncategorized ?? 0) > 0 && (
+                <p><Link href="/review">Review kategori →</Link></p>
+              )}
+            </>
+          )}
 
           {data.statements_total === 0 && (
             <div className="alert info">Belum ada statement. <Link href="/upload">Upload E-Statement pertama</Link>.</div>

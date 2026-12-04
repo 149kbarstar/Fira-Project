@@ -1,8 +1,8 @@
 # Fira – Personal Financial Reconciliation System
 
 Mengubah E-Statement bank (PDF) menjadi data transaksi terstruktur, memvalidasi
-saldo, lalu mengekspornya ke Google Sheets. Status: **Fase 1**
-(upload → parsing → rekonsiliasi → export Google Sheets + dashboard).
+saldo, mengategorikan transaksi, lalu mengekspornya ke Google Sheets. Status: **Fase 2**
+(upload → parsing → rekonsiliasi → kategorisasi → export Google Sheets + dashboard).
 
 Format yang didukung: **E-Statement BCA – Laporan Mutasi Rekening** (diuji pada
 Rekening Giro), PDF digital. OCR tidak diperlukan untuk format ini.
@@ -11,7 +11,8 @@ Rekening Giro), PDF digital. OCR tidak diperlukan untuk format ini.
 
 ```
 backend/   Python FastAPI: parser PDF, rekonsiliasi, database, ekspor Google Sheets
-frontend/  Next.js: dashboard, upload, review transaksi & exception, ekspor, pengaturan
+frontend/  Next.js: dashboard, upload, review transaksi & exception, review kategori,
+           kategori & rules, ekspor, pengaturan
 ```
 
 ## Menjalankan secara lokal
@@ -64,7 +65,8 @@ Ekspor pertama **membuat spreadsheet baru**. Ekspor berikutnya memakai spreadshe
 | Worksheet | Isi |
 |---|---|
 | `Rek <no rekening>` | Satu worksheet per rekening. Replika statement: Tanggal · Keterangan · CBG · Mutasi · CR/DB · Saldo · Hal. Setiap periode ditumpuk berurutan, masing-masing dengan baris SALDO AWAL dan ringkasan rekonsiliasi. |
-| `Transaction` | Satu baris per transaksi; Debit dan Kredit di kolom terpisah; Transaction ID dan Statement ID. |
+| `Transaction` | Satu baris per transaksi; Debit dan Kredit di kolom terpisah; Transaction ID dan Statement ID; Kategori dan Subkategori. |
+| `Categorization` | Satu baris per transaksi: Normalized Description, kategori, metode (Rule / Histori / Saran AI / Manual), skor, status review, catatan. |
 | `Saldo` | Satu baris per statement: saldo awal, mutasi CR/DB dan jumlahnya, saldo akhir, saldo akhir hitung, selisih, status. |
 
 Aturan isi:
@@ -97,6 +99,63 @@ alasan; penerimaan tercatat di audit log dan tetap terlihat di spreadsheet.
 
 Status: `uploaded → processing → requires_review | reconciled → exported`, atau `failed`.
 
+## Kategorisasi (Fase 2)
+
+Setiap transaksi dikategorikan saat upload, dengan urutan:
+
+1. **Rule** (halaman *Kategori & Rules*): mengandung / diawali / sama persis / regex,
+   dibatasi arah DB/CR, prioritas kecil diperiksa dulu. Hasilnya langsung *Otomatis*.
+2. **Histori persis**: keterangan ternormalisasi yang sama pernah **Anda setujui**.
+   Jika histori konsisten → *Otomatis*; jika pernah disetujui ke kategori berbeda → *Perlu Review*.
+3. **Histori mirip** (skor 0–100%): ≥ 95% dengan minimal 2 persetujuan konsisten → *Otomatis*;
+   ≥ 80% → *Perlu Review*; di bawahnya → *Uncategorized*.
+4. **Saran AI** (opsional, manual): selalu masuk *Perlu Review*, ambang keyakinan 80%.
+
+Catatan desain:
+
+- Rule diperiksa **sebelum** histori (PRD menaruh histori lebih dulu). Dengan begitu rule
+  yang baru Anda buat langsung berlaku, tidak kalah oleh persetujuan lama.
+- Histori hanya berasal dari transaksi yang **Anda setujui**, bukan dari hasil otomatis,
+  supaya kesalahan rule tidak "mengajari" sistem.
+- Transaksi yang sudah Anda setujui **tidak pernah diubah otomatis**. Menambah, mengubah,
+  atau menghapus rule mengategorikan ulang sisanya.
+- Normalized Description membuang nomor referensi, tanggal, dan nominal yang tertanam di
+  keterangan BCA (mis. `BYR VIA E-BANKING 02/09 95051 PENERIMAAN NEGARA 0000…` →
+  `BYR VIA E-BANKING PENERIMAAN NEGARA`). Rule dicocokkan ke keterangan asli maupun versi ini.
+- Saat Anda mengoreksi kategori, aplikasi menawarkan rule dari keterangan tersebut.
+- Di Google Sheets, kolom Kategori hanya berisi kategori final (Otomatis/Disetujui).
+  Saran yang belum direview ditulis "Uncategorized"; sarannya terlihat di worksheet `Categorization`.
+
+Master kategori dan rule awal (bisa diubah):
+
+- Pendapatan (CR): Penjualan / Pendapatan Usaha, Pendapatan Bunga, Pendapatan Lain-lain
+- Beban (DB): Pajak, Pajak Bunga, Biaya Bank, Gaji & Tunjangan, Pembayaran Supplier,
+  Operasional, Sewa, Utilitas, Beban Lain-lain
+- Transfer & Kas: Transfer Antar Rekening, Setoran Tunai, Penarikan Tunai
+- Rule: `BIAYA ADM` → Biaya Bank; `PAJAK BUNGA` → Pajak Bunga; `BUNGA` (CR) → Pendapatan Bunga;
+  `PENERIMAAN NEGARA` (DB) → Pajak. Pembayaran ke Penerimaan Negara (MPN) diasumsikan pajak;
+  ubah jika di perusahaan Anda juga dipakai untuk PNBP/bea lain.
+
+### Saran AI (opsional)
+
+Mati secara default. Untuk mengaktifkan, isi di `backend/.env`:
+
+```
+AI_SUGGESTIONS_ENABLED=true
+AI_MODEL=claude-opus-5-5
+```
+
+Lalu sediakan kredensial Anthropic di mesin backend:
+
+```bash
+ant auth login
+```
+
+Atau isi `ANTHROPIC_API_KEY`. Saran hanya diminta saat Anda menekan **Minta saran AI**
+di halaman Review, untuk transaksi Uncategorized. Data yang dikirim hanya keterangan
+ternormalisasi, arah DB/CR, dan daftar kategori; nomor rekening, nama pemilik rekening,
+nominal, tanggal, dan ID transaksi tidak dikirim.
+
 ## Pengujian
 
 ```bash
@@ -123,6 +182,5 @@ cd backend && FIRA_SAMPLE_PDF=/path/ke/statement.pdf ../.venv/bin/python -m pyte
 
 ## Belum termasuk (fase berikutnya)
 
-- Kategorisasi hybrid (rules, histori, saran AI) – Fase 2
 - Login di frontend, monitoring, kebijakan retensi file – Fase 3
 - Bank/format lain, OCR untuk PDF hasil scan

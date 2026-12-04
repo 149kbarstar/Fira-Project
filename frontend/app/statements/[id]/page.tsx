@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { ErrorBox, Flag, Money, StatusPill } from "@/components/ui";
+import { CategoryCell, ErrorBox, Flag, Money, StatusPill } from "@/components/ui";
 import { api, postJson, type Check, type StatementDetail } from "@/lib/api";
 import { dateId, dateTime, money, period } from "@/lib/format";
 
@@ -115,14 +115,14 @@ export default function StatementPage() {
           <thead>
             <tr>
               <th className="c">Tanggal</th><th>Keterangan</th><th className="c">CBG</th>
-              <th className="num">Mutasi</th><th className="c">CR/DB</th><th className="num">Saldo</th><th className="c">Hal.</th>
+              <th className="num">Mutasi</th><th className="c">CR/DB</th><th className="num">Saldo</th><th className="c">Hal.</th><th>Kategori</th>
             </tr>
           </thead>
           <tbody>
             <tr className="saldoawal">
               <td className="c">{dateId(st.period_start)}</td><td>SALDO AWAL</td><td></td><td></td>
               <td className="c"><span className="flag SA">—</span></td>
-              <td className="num"><Money value={st.opening_balance} /></td><td className="c">1</td>
+              <td className="num"><Money value={st.opening_balance} /></td><td className="c">1</td><td></td>
             </tr>
             {st.transactions.map((t) => (
               <tr key={t.id} style={flaggedSeq.has(t.seq) ? { background: "var(--db-bg)" } : undefined}>
@@ -137,6 +137,7 @@ export default function StatementPage() {
                     : <span className="bad">✗</span>) : <span style={{ visibility: "hidden" }}>✓</span>}
                 </td>
                 <td className="c">{t.source_page}</td>
+                <td><CategoryCell t={t} /></td>
               </tr>
             ))}
           </tbody>

@@ -90,7 +90,7 @@ def test_export_creates_spreadsheet_and_is_idempotent(session, tmp_path):
     b1 = export_service.run_export(session, fake)
     sid = get_setting(session, "spreadsheet_id")
     assert b1.status == "succeeded" and fake.calls.count("create") == 1
-    assert fake.titles(sid) == ["Rek 1234567890", "Transaction", "Saldo"]
+    assert fake.titles(sid) == ["Rek 1234567890", "Transaction", "Categorization", "Saldo"]
     tx = fake.values(sid, "Transaction")
     assert len(tx) == 1 + 7
     assert tx[1][3] == (date(2025, 9, 2) - SHEETS_EPOCH).days  # tanggal sebagai serial, bukan teks
@@ -130,7 +130,7 @@ def test_new_month_appends_to_same_account_sheet(session, tmp_path):
                        period="OKTOBER 2025", opening_date="01/10")
     ingest_pdf(session, "b.pdf", (tmp_path / "b.pdf").read_bytes())
     export_service.run_export(session, fake)
-    assert fake.titles(sid) == ["Rek 1234567890", "Rek 9876543210", "Transaction", "Saldo"]
+    assert fake.titles(sid) == ["Rek 1234567890", "Rek 9876543210", "Transaction", "Categorization", "Saldo"]
     assert len(fake.values(sid, "Rek 1234567890")) == rows_sep
     assert len(fake.values(sid, "Transaction")) == 1 + 14
 

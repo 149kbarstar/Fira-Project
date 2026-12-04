@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Data lokal: jangan pernah commit statement asli, database, atau rahasia
+backend/storage/
+backend/*.db
+*.pdf
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+.next/
+frontend/out/
+frontend/next-env.d.ts
+frontend/*.tsbuildinfo

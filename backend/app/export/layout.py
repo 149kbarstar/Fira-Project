@@ -3,13 +3,12 @@
 Ekspor selalu menulis ulang seluruh worksheet yang dikelola aplikasi dari
 database. Karena itu ekspor ulang tidak pernah menggandakan baris.
 
-Worksheet:
+Worksheet (nama, urutan, dan kolom diatur di app.export.mapping):
 - "Rek <no rekening>": satu per rekening; replika statement, semua periode
-  ditumpuk berurutan (tanggal, keterangan, CBG, mutasi, CR/DB, saldo, halaman)
-  dengan ringkasan rekonsiliasi di bawah setiap periode.
-- "Transaction": satu baris per transaksi, debit dan kredit di kolom terpisah.
-- "Categorization": transaksi beserta kategori, metode, skor, dan status review.
-- "Saldo": satu baris per statement (saldo awal/akhir, total mutasi, status).
+  ditumpuk berurutan dengan ringkasan rekonsiliasi di bawah setiap periode.
+  Tata letak tetap.
+- Worksheet tabel: Transaction, Categorization, Saldo Awal, Saldo Akhir,
+  Mutasi DR, Mutasi CR, Saldo (ringkasan).
 """
 
 from __future__ import annotations
@@ -18,14 +17,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from app.models import ReviewStatus, Statement, StatementStatus, Transaction
-from app.parsers.bca_giro import MONTHS
-
-STATUS_LABEL = {
-    StatementStatus.RECONCILED: "RECONCILED",
-    StatementStatus.EXPORTED: "RECONCILED",
-    StatementStatus.REQUIRES_REVIEW: "REQUIRES REVIEW",
-}
+from app.export import mapping
+from app.export.mapping import METHOD_LABEL, REVIEW_LABEL, STATUS_LABEL, category_parts  # noqa: F401
+from app.models import Statement
 
 Cell = str | int | Decimal | date | None
 
@@ -50,13 +44,11 @@ class SheetSpec:
         return len(self.rows) - 1
 
 
-def account_sheet_title(account_number: str) -> str:
-    return f"Rek {account_number}"
+def account_sheet_title(account_number: str, prefix: str = "Rek ") -> str:
+    return f"{prefix}{account_number}"
 
 
-def _period_label(st: Statement) -> str:
-    name = next(k for k, v in MONTHS.items() if v == st.period_start.month)
-    return f"{name} {st.period_start.year}"
+_period_label = mapping.period_label
 
 
 def _accepted_note(st: Statement) -> str:
@@ -66,12 +58,12 @@ def _accepted_note(st: Statement) -> str:
     return f" · {len(accepted)} exception diterima: " + "; ".join(f"{c.label} ({c.accept_note})" for c in accepted)
 
 
-def build_account_sheet(statements: list[Statement]) -> SheetSpec:
+def build_account_sheet(statements: list[Statement], prefix: str = "Rek ") -> SheetSpec:
     """Replika statement untuk satu rekening. `statements` harus milik rekening yang sama."""
     statements = sorted(statements, key=lambda s: s.period_start)
     first = statements[-1]  # info rekening dari statement terbaru
     spec = SheetSpec(
-        title=account_sheet_title(first.account_number),
+        title=account_sheet_title(first.account_number, prefix),
         money_cols=[3, 5], date_cols=[0], center_cols=[0, 2, 4, 6],
         flag_col=4, colored_cols=[3], col_widths=[95, 520, 60, 130, 60, 140, 50],
     )
@@ -121,100 +113,70 @@ def build_account_sheet(statements: list[Statement]) -> SheetSpec:
     return spec
 
 
-REVIEW_LABEL = {
-    ReviewStatus.AUTO_APPROVED: "Otomatis",
-    ReviewStatus.APPROVED: "Disetujui",
-    ReviewStatus.NEEDS_REVIEW: "Perlu Review",
-    ReviewStatus.UNCATEGORIZED: "Uncategorized",
-}
-METHOD_LABEL = {
-    "rule": "Rule", "historical_exact": "Histori (persis)", "historical_similar": "Histori (mirip)",
-    "ai": "Saran AI", "manual": "Manual",
-}
+def _sort(statements: list[Statement]) -> list[Statement]:
+    return sorted(statements, key=lambda s: (s.account_number, s.period_start))
 
 
-def category_parts(t: Transaction) -> tuple[str, str]:
-    """(Kategori, Subkategori). Saran yang belum disetujui tidak ditampilkan sebagai kategori."""
-    if t.category is None or t.review_status not in ReviewStatus.FINAL:
-        return "Uncategorized", ""
-    if t.category.parent is not None:
-        return t.category.parent.name, t.category.name
-    return t.category.name, ""
+def build_table_sheet(sheet: dict, statements: list[Statement]) -> SheetSpec:
+    """Worksheet tabel sesuai pemetaan: satu baris judul lalu satu baris per transaksi/statement."""
+    stype = mapping.SHEET_TYPES[sheet["key"]]
+    fields = mapping.fields_for(sheet["key"])
+    cols = [(fields[c["field"]], c["field"]) for c in sheet["columns"]]
+    spec = SheetSpec(title=sheet["title"], frozen_rows=1, col_widths=[f.width for f, _ in cols])
+    for i, (f, key) in enumerate(cols):
+        if f.kind == "money":
+            spec.money_cols.append(i)
+            if key in ("amount", "debit", "credit"):
+                spec.colored_cols.append(i)
+        elif f.kind == "date":
+            spec.date_cols.append(i)
+            spec.center_cols.append(i)
+        elif f.kind in ("center", "flag"):
+            spec.center_cols.append(i)
+        if f.kind == "flag" and spec.flag_col is None:
+            spec.flag_col = i
+    if spec.flag_col is None:
+        spec.colored_cols = []
+    spec.header_rows.append(spec.add([c["header"] for c in sheet["columns"]]))
+    for st in _sort(statements):
+        if stype.source == "statements":
+            spec.add([f.get(st) for f, _ in cols])
+            continue
+        for t in st.transactions:
+            if stype.flag and t.flag != stype.flag:
+                continue
+            spec.add([f.get(st, t) for f, _ in cols])
+    return spec
+
+
+def _default_sheet(key: str) -> dict:
+    return next(s for s in mapping.default_mapping()["sheets"] if s["key"] == key)
 
 
 def build_transaction_sheet(statements: list[Statement]) -> SheetSpec:
-    spec = SheetSpec(
-        title="Transaction", money_cols=[5, 6, 8], date_cols=[3], center_cols=[3, 7, 9],
-        flag_col=7, colored_cols=[5, 6], frozen_rows=1,
-        col_widths=[170, 130, 100, 95, 520, 130, 130, 60, 140, 50, 120, 160, 200],
-    )
-    spec.header_rows.append(spec.add([
-        "Transaction ID", "Statement ID", "No. Rekening", "Tanggal", "Keterangan",
-        "Debit (DB)", "Kredit (CR)", "CR/DB", "Saldo", "Hal.", "Status Statement", "Kategori", "Subkategori",
-    ]))
-    for st in sorted(statements, key=lambda s: (s.account_number, s.period_start)):
-        for t in st.transactions:
-            spec.add([
-                t.id, st.statement_key, st.account_number, t.tx_date, t.description,
-                t.debit, t.credit, t.flag, t.running_balance, t.source_page,
-                STATUS_LABEL.get(st.status, st.status.upper()), *category_parts(t),
-            ])
-    return spec
+    return build_table_sheet(_default_sheet("transaction"), statements)
 
 
 def build_categorization_sheet(statements: list[Statement]) -> SheetSpec:
-    spec = SheetSpec(
-        title="Categorization", money_cols=[5], date_cols=[1], center_cols=[1, 6, 9, 10],
-        flag_col=6, colored_cols=[5], frozen_rows=1,
-        col_widths=[170, 95, 460, 300, 130, 60, 60, 160, 200, 130, 60, 120, 320],
-    )
-    spec.header_rows.append(spec.add([
-        "Transaction ID", "Tanggal", "Keterangan", "Normalized Description", "No. Rekening", "Mutasi", "CR/DB",
-        "Kategori", "Subkategori", "Metode", "Skor", "Status", "Catatan",
-    ]))
-    for st in sorted(statements, key=lambda s: (s.account_number, s.period_start)):
-        for t in st.transactions:
-            kategori, sub = category_parts(t)
-            suggestion = ""
-            if t.review_status == ReviewStatus.NEEDS_REVIEW and t.category is not None:
-                suggestion = f"Saran: {t.category.label}. "
-            spec.add([
-                t.id, t.tx_date, t.description, t.normalized_description or "", st.account_number,
-                t.amount, t.flag, kategori, sub, METHOD_LABEL.get(t.classification_method or "", ""),
-                "" if t.confidence_score is None else f"{t.confidence_score:.2f}",
-                REVIEW_LABEL.get(t.review_status, t.review_status), suggestion + (t.classification_note or ""),
-            ])
-    return spec
+    return build_table_sheet(_default_sheet("categorization"), statements)
 
 
 def build_saldo_sheet(statements: list[Statement]) -> SheetSpec:
-    spec = SheetSpec(
-        title="Saldo", money_cols=[4, 5, 7, 9, 10, 11], date_cols=[], center_cols=[6, 8, 12],
-        frozen_rows=1, col_widths=[150, 110, 220, 140, 140, 130, 60, 130, 60, 140, 140, 90, 130, 260],
-    )
-    spec.header_rows.append(spec.add([
-        "Statement ID", "No. Rekening", "Nama", "Periode", "Saldo Awal", "Mutasi CR", "Jml CR",
-        "Mutasi DB", "Jml DB", "Saldo Akhir", "Saldo Akhir Hitung", "Selisih", "Status", "File",
-    ]))
-    for st in sorted(statements, key=lambda s: (s.account_number, s.period_start)):
-        diff = None
-        if st.computed_closing is not None and st.closing_balance is not None:
-            diff = st.computed_closing - st.closing_balance
-        spec.add([
-            st.statement_key, st.account_number, st.account_name, _period_label(st),
-            st.opening_balance, st.total_credit, st.credit_count, st.total_debit, st.debit_count,
-            st.closing_balance, st.computed_closing, diff,
-            STATUS_LABEL.get(st.status, st.status.upper()), st.file_name,
-        ])
-    return spec
+    return build_table_sheet(_default_sheet("saldo"), statements)
 
 
-def build_workbook(statements: list[Statement]) -> list[SheetSpec]:
-    by_account: dict[str, list[Statement]] = {}
-    for st in statements:
-        by_account.setdefault(st.account_number, []).append(st)
-    sheets = [build_account_sheet(sts) for _, sts in sorted(by_account.items())]
-    sheets.append(build_transaction_sheet(statements))
-    sheets.append(build_categorization_sheet(statements))
-    sheets.append(build_saldo_sheet(statements))
+def build_workbook(statements: list[Statement], config: dict | None = None) -> list[SheetSpec]:
+    """Worksheet sesuai urutan dan pengaturan di pemetaan (default jika None)."""
+    config = config or mapping.default_mapping()
+    sheets: list[SheetSpec] = []
+    for sheet in config["sheets"]:
+        if not sheet["enabled"]:
+            continue
+        if sheet["key"] == "account":
+            by_account: dict[str, list[Statement]] = {}
+            for st in statements:
+                by_account.setdefault(st.account_number, []).append(st)
+            sheets += [build_account_sheet(sts, sheet["title"]) for _, sts in sorted(by_account.items())]
+        else:
+            sheets.append(build_table_sheet(sheet, statements))
     return sheets

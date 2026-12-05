@@ -13,8 +13,11 @@ from typing import Protocol
 from app.export.layout import SheetSpec
 
 SHEETS_EPOCH = date(1899, 12, 30)
-MANAGED_PREFIXES = ("Rek ",)
-MANAGED_TITLES = ("Transaction", "Categorization", "Saldo")
+# Hanya untuk spreadsheet lama (dibuat sebelum daftar worksheet terkelola dicatat).
+LEGACY_PREFIXES = ("Rek ",)
+LEGACY_TITLES = ("Transaction", "Categorization", "Saldo")
+STALE_NOTE = ("Worksheet ini tidak lagi diisi oleh Fira (tidak ada data untuknya, atau dinonaktifkan/diganti "
+              "nama di Pemetaan Sheet). Aman untuk dihapus.")
 
 HEADER_BG = {"red": 0.09, "green": 0.31, "blue": 0.65}
 SECTION_BG = {"red": 0.91, "green": 0.94, "blue": 0.99}
@@ -47,7 +50,8 @@ class GoogleSheetsBackend:
     def get_spreadsheet(self, spreadsheet_id):
         return self._svc.get(
             spreadsheetId=spreadsheet_id,
-            fields="spreadsheetId,spreadsheetUrl,sheets(properties(sheetId,title,index),conditionalFormats)",
+            fields="spreadsheetId,spreadsheetUrl,properties.title,"
+                   "sheets(properties(sheetId,title,index),conditionalFormats)",
         ).execute()
 
     def batch_update(self, spreadsheet_id, requests):
@@ -80,8 +84,18 @@ def to_cell(value):
     return value
 
 
-def is_managed(title: str) -> bool:
-    return title in MANAGED_TITLES or title.startswith(MANAGED_PREFIXES)
+def legacy_managed(titles: list[str]) -> set[str]:
+    return {t for t in titles if t in LEGACY_TITLES or t.startswith(LEGACY_PREFIXES)}
+
+
+def sheet_titles(spreadsheet: dict) -> list[str]:
+    return [s["properties"]["title"] for s in spreadsheet.get("sheets", [])]
+
+
+def overwrite_conflicts(spreadsheet: dict, specs: list[SheetSpec], managed: set[str]) -> list[str]:
+    """Worksheet yang sudah ada, bukan milik Fira, tetapi namanya akan dipakai ekspor."""
+    wanted = {s.title for s in specs}
+    return [t for t in sheet_titles(spreadsheet) if t in wanted and t not in managed]
 
 
 def _grid(sheet_id: int, r0: int | None = None, r1: int | None = None, c0: int | None = None, c1: int | None = None) -> dict:
@@ -175,8 +189,11 @@ def ensure_spreadsheet(backend: SheetsBackend, spreadsheet_id: str | None, title
     return backend.get_spreadsheet(created["spreadsheetId"])
 
 
-def write_workbook(backend: SheetsBackend, spreadsheet: dict, specs: list[SheetSpec]) -> tuple[dict, int]:
-    """Tulis ulang semua worksheet yang dikelola. Mengembalikan (spreadsheet terbaru, jumlah baris)."""
+def write_workbook(backend: SheetsBackend, spreadsheet: dict, specs: list[SheetSpec],
+                   managed: set[str]) -> tuple[dict, int]:
+    """Tulis ulang worksheet milik Fira. `managed` = worksheet yang pernah ditulis Fira di spreadsheet
+    ini; worksheet lain milik pengguna tidak pernah disentuh (kecuali namanya dipakai spec dan sudah
+    dikonfirmasi lewat overwrite_conflicts). Mengembalikan (spreadsheet terbaru, jumlah baris)."""
     sid = spreadsheet["spreadsheetId"]
     existing = {s["properties"]["title"]: s for s in spreadsheet.get("sheets", [])}
 
@@ -191,9 +208,9 @@ def write_workbook(backend: SheetsBackend, spreadsheet: dict, specs: list[SheetS
         for i, s in enumerate(specs)]
     backend.batch_update(sid, order)
 
-    # 2) Kosongkan isi worksheet terkelola, termasuk rekening yang statement-nya sudah tidak diekspor.
+    # 2) Kosongkan isi worksheet yang akan ditulis dan worksheet lama milik Fira yang tidak dipakai lagi.
     wanted = {s.title for s in specs}
-    to_clear = [a1_sheet(t) for t in existing if is_managed(t)]
+    to_clear = [a1_sheet(t) for t in existing if t in wanted or t in managed]
     if to_clear:
         backend.values_batch_clear(sid, to_clear)
 
@@ -211,10 +228,10 @@ def write_workbook(backend: SheetsBackend, spreadsheet: dict, specs: list[SheetS
     for spec in specs:
         sheet = existing[spec.title]
         fmt += format_requests(spec, sheet["properties"]["sheetId"], len(sheet.get("conditionalFormats", [])))
-    stale = [t for t in existing if is_managed(t) and t not in wanted]
-    for t in stale:  # worksheet rekening yang tidak lagi punya data diekspor: biarkan kosong, beri catatan
+    stale = [t for t in existing if t in managed and t not in wanted]
+    for t in stale:  # tidak dihapus (bisa saja dipakai rumus pengguna): dikosongkan dan diberi catatan
         fmt.append({"updateCells": {
-            "rows": [{"values": [{"userEnteredValue": {"stringValue": "Tidak ada statement yang diekspor untuk rekening ini."}}]}],
+            "rows": [{"values": [{"userEnteredValue": {"stringValue": STALE_NOTE}}]}],
             "start": {"sheetId": existing[t]["properties"]["sheetId"], "rowIndex": 0, "columnIndex": 0},
             "fields": "userEnteredValue",
         }})

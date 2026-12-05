@@ -194,6 +194,28 @@ export type RetentionPlan = {
   statements: { id: number; statement_key: string | null; file_name: string; last_exported_at: string }[];
 };
 
+export type MappingColumn = { field: string; header: string };
+export type MappingSheet = { key: string; enabled: boolean; title: string; columns?: MappingColumn[] };
+export type MappingConfig = { sheets: MappingSheet[] };
+export type MappingCatalog = {
+  sheet_types: { key: string; label: string; source: "account" | "transactions" | "statements"; description: string }[];
+  fields: Record<"transactions" | "statements", { key: string; label: string; kind: string }[]>;
+};
+export type MappingResponse = { config: MappingConfig; default: MappingConfig; catalog: MappingCatalog };
+
+export type WorksheetState = "new" | "overwrite" | "conflict" | "stale" | "untouched";
+export type TargetInfo = {
+  spreadsheet_id: string | null;
+  spreadsheet_url: string | null;
+  source: "created" | "selected" | null;
+  title: string | null;
+  accessible: boolean | null;
+  error?: string;
+  worksheets: { title: string; state: WorksheetState }[];
+  conflicts: string[];
+};
+export type PickerConfig = { enabled: boolean; api_key?: string; app_id?: string; access_token?: string };
+
 export class ApiError extends Error {
   constructor(public status: number, message: string, public detail?: unknown) {
     super(message);

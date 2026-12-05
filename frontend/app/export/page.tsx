@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import SpreadsheetTarget from "@/components/SpreadsheetTarget";
 import { ErrorBox, StatusPill } from "@/components/ui";
-import { api, postJson, type ExportBatch, type ExportPreview } from "@/lib/api";
+import { ApiError, api, postJson, type ExportBatch, type ExportPreview } from "@/lib/api";
 import { dateTime, money } from "@/lib/format";
 
 const NUMERIC = /^-?\d+\.\d{2}$/;
@@ -23,6 +24,7 @@ export default function ExportPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<ExportBatch | null>(null);
+  const [version, setVersion] = useState(0);
 
   const load = useCallback(() => {
     api<ExportPreview>("/api/export/preview").then(setPreview).catch((e) => setError(e.message));
@@ -30,15 +32,24 @@ export default function ExportPage() {
   }, []);
   useEffect(load, [load]);
 
-  async function run(force: boolean) {
+  async function run(force: boolean, confirm_overwrite = false) {
     setBusy(true);
     setError(null);
     setDone(null);
     try {
-      setDone(await postJson<ExportBatch>("/api/export", { force }));
+      setDone(await postJson<ExportBatch>("/api/export", { force, confirm_overwrite }));
       load();
+      setVersion((v) => v + 1);
     } catch (e) {
-      setError((e as Error).message);
+      const d = e instanceof ApiError ? (e.detail as { code?: string; conflicts?: string[] } | undefined) : undefined;
+      if (d?.code === "overwrite_conflict") {
+        setBusy(false);
+        if (confirm(`Spreadsheet tujuan sudah punya worksheet milik Anda: ${d.conflicts?.join(", ")}.\n\n`
+          + "Isinya akan DIGANTI dengan data Fira. Worksheet lain tidak disentuh. Lanjutkan?")) {
+          return run(force, true);
+        }
+        setError("Ekspor dibatalkan. Ganti nama worksheet di Pemetaan Sheet jika ingin mempertahankan worksheet tersebut.");
+      } else setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -49,9 +60,9 @@ export default function ExportPage() {
     <>
       <h1>Export Google Sheets</h1>
       <p className="sub">
-        Ekspor menulis ulang worksheet yang dikelola aplikasi dari database: satu worksheet per rekening,
-        ditambah <b>Transaction</b> dan <b>Saldo</b>. Ekspor ulang tidak pernah menggandakan baris.
-        Hanya statement berstatus Reconciled yang diekspor.
+        Ekspor menulis ulang worksheet milik Fira dari database; ekspor ulang tidak pernah menggandakan baris.
+        Hanya statement berstatus Reconciled yang diekspor. Worksheet, nama, dan kolomnya diatur di{" "}
+        <Link href="/export/mapping">Pemetaan Sheet</Link>.
       </p>
       <ErrorBox error={error} />
       {error?.includes("belum dihubungkan") && <p><Link href="/settings">Hubungkan akun Google →</Link></p>}
@@ -62,9 +73,11 @@ export default function ExportPage() {
         </div>
       )}
 
+      <SpreadsheetTarget version={version} onChange={() => { load(); setVersion((v) => v + 1); }} />
+
       {preview && (
         <>
-          <div className="row" style={{ alignItems: "center" }}>
+          <div className="row" style={{ alignItems: "center", marginTop: 16 }}>
             <button className="btn" disabled={busy || preview.included.length === 0} onClick={() => run(false)}>
               {busy ? "Mengekspor…" : "Export ke Google Sheets"}
             </button>

@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/google/callback"
     spreadsheet_title: str = "Fira – Rekonsiliasi Rekening"
+    # Google Picker (memilih spreadsheet yang sudah ada tanpa izin ke seluruh Drive).
+    # API key dari Google Cloud Console (batasi ke Google Picker API + domain frontend) dan
+    # nomor proyek (Project number, bukan Project ID).
+    google_picker_api_key: str = ""
+    google_project_number: str = ""
 
     frontend_url: str = "http://localhost:3000"
 

@@ -64,7 +64,7 @@ def test_preview_and_export(tmp_path):
     client = _client(fake)
     _upload(client, tmp_path)
     prev = client.get("/api/export/preview").json()
-    assert [s["title"] for s in prev["sheets"]] == ["Rek 1234567890", "Transaction", "Categorization", "Saldo"]
+    assert [s["title"] for s in prev["sheets"]] == ["Rek 1234567890", "Transaction", "Categorization", "Saldo Awal", "Saldo Akhir", "Mutasi DR", "Mutasi CR", "Saldo"]
     r = client.post("/api/export", json={})
     assert r.status_code == 200, r.text
     assert r.json()["spreadsheet_url"].startswith("https://docs.google.com/spreadsheets/d/")

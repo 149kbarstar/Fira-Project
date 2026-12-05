@@ -23,6 +23,7 @@ from app import file_store, google_auth, retention
 from app.auth import require_user
 from app.config import get_settings
 from app.db import get_session
+from app.export import mapping as sheet_mapping
 from app.export import service as export_service
 from app.export.sheets import GoogleSheetsBackend, SheetsBackend
 from app import ai_suggest, category_service
@@ -112,6 +113,11 @@ def rule_json(r: ClassificationRule) -> dict:
 
 class ExportBody(BaseModel):
     force: bool = False
+    confirm_overwrite: bool = False
+
+
+class SpreadsheetBody(BaseModel):
+    spreadsheet: str
 
 
 def _m(v: Decimal | None) -> str | None:
@@ -451,6 +457,41 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
             return RedirectResponse(f"{target}?google=failed")
         return RedirectResponse(f"{target}?google=connected")
 
+    @app.get("/api/google/spreadsheet", dependencies=auth)
+    def google_spreadsheet(session: Session = Depends(get_session),
+                           backend: SheetsBackend = Depends(sheets_backend_dep)):
+        return export_service.target_info(session, backend)
+
+    @app.post("/api/google/spreadsheet", dependencies=auth)
+    def google_select_spreadsheet(body: SpreadsheetBody, session: Session = Depends(get_session),
+                                  backend: SheetsBackend = Depends(sheets_backend_dep)):
+        try:
+            export_service.select_spreadsheet(session, backend, body.spreadsheet)
+        except export_service.TargetError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return export_service.target_info(session, backend)
+
+    @app.post("/api/google/spreadsheet/new", dependencies=auth)
+    def google_new_spreadsheet(session: Session = Depends(get_session)):
+        export_service.use_new_spreadsheet(session)
+        return export_service.target_info(session, None)
+
+    @app.get("/api/google/picker", dependencies=auth)
+    def google_picker(session: Session = Depends(get_session)):
+        """Konfigurasi Google Picker. Access token (scope drive.file, berlaku ±1 jam) diberikan ke browser
+        hanya untuk membuka Picker; dengan memilih file di Picker, aplikasi mendapat izin ke file itu."""
+        s = get_settings()
+        if not (s.google_picker_api_key and s.google_project_number):
+            return {"enabled": False}
+        try:
+            creds = google_auth.get_credentials(session)
+        except (google_auth.GoogleNotConnected, google_auth.GoogleNotConfigured) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        audit(session, "google", "picker", "token_issued")
+        session.commit()
+        return {"enabled": True, "api_key": s.google_picker_api_key, "app_id": s.google_project_number,
+                "access_token": creds.token}
+
     @app.post("/api/google/disconnect", dependencies=auth)
     def google_disconnect(session: Session = Depends(get_session)):
         google_auth.disconnect(session)
@@ -465,12 +506,39 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
     def export(body: ExportBody, session: Session = Depends(get_session),
                backend: SheetsBackend = Depends(sheets_backend_dep)):
         try:
-            batch = export_service.run_export(session, backend, force=body.force)
+            batch = export_service.run_export(session, backend, force=body.force,
+                                              confirm_overwrite=body.confirm_overwrite)
         except export_service.NothingToExport as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except export_service.OverwriteConflict as exc:
+            raise HTTPException(409, {"code": "overwrite_conflict", "message": str(exc),
+                                      "conflicts": exc.titles}) from exc
+        except export_service.TargetError as exc:
             raise HTTPException(409, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(502, redact(f"Ekspor gagal dan dapat dicoba ulang: {exc}")) from exc
         return _batch(batch) | {"spreadsheet_url": google_auth.get_setting(session, "spreadsheet_url")}
+
+    @app.get("/api/export/mapping", dependencies=auth)
+    def get_mapping(session: Session = Depends(get_session)):
+        return {"config": sheet_mapping.load(session), "default": sheet_mapping.default_mapping(),
+                "catalog": sheet_mapping.catalog()}
+
+    @app.put("/api/export/mapping", dependencies=auth)
+    def put_mapping(body: dict, session: Session = Depends(get_session)):
+        try:
+            return {"config": sheet_mapping.save(session, body)}
+        except sheet_mapping.MappingError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/api/export/mapping", dependencies=auth)
+    def reset_mapping(session: Session = Depends(get_session)):
+        return {"config": sheet_mapping.reset(session)}
+
+    @app.get("/api/export/target", dependencies=auth)
+    def export_target(session: Session = Depends(get_session)):
+        # Tanpa memanggil Google: worksheet yang direncanakan dan spreadsheet tersimpan.
+        return export_service.target_info(session, None)
 
     @app.get("/api/export/batches", dependencies=auth)
     def export_batches(session: Session = Depends(get_session)):

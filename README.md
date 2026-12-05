@@ -63,12 +63,54 @@ Ekspor pertama **membuat spreadsheet baru**. Ekspor berikutnya memakai spreadshe
 
 ## Isi Google Sheets
 
+Worksheet bawaan (urutan, nama tab, dan kolomnya bisa diubah di menu **Pemetaan Sheet**):
+
 | Worksheet | Isi |
 |---|---|
-| `Rek <no rekening>` | Satu worksheet per rekening. Replika statement: Tanggal · Keterangan · CBG · Mutasi · CR/DB · Saldo · Hal. Setiap periode ditumpuk berurutan, masing-masing dengan baris SALDO AWAL dan ringkasan rekonsiliasi. |
-| `Transaction` | Satu baris per transaksi; Debit dan Kredit di kolom terpisah; Transaction ID dan Statement ID; Kategori dan Subkategori. |
+| `Rek <no rekening>` | Satu worksheet per rekening. Replika statement: Tanggal · Keterangan · CBG · Mutasi · CR/DB · Saldo · Hal. Setiap periode ditumpuk berurutan, masing-masing dengan baris SALDO AWAL dan ringkasan rekonsiliasi. Kolom tetap; yang bisa diubah hanya awalan nama tab. |
+| `Transaction` | Satu baris per transaksi; Debit dan Kredit di kolom terpisah; Transaction ID, Statement ID, Kategori, Subkategori. |
 | `Categorization` | Satu baris per transaksi: Normalized Description, kategori, metode (Rule / Histori / Saran AI / Manual), skor, status review, catatan. |
-| `Saldo` | Satu baris per statement: saldo awal, mutasi CR/DB dan jumlahnya, saldo akhir, saldo akhir hitung, selisih, status. |
+| `Saldo Awal` | Saldo awal per statement/periode. |
+| `Saldo Akhir` | Saldo akhir bank, saldo akhir hasil hitung, selisih, dan status per statement/periode. |
+| `Mutasi DR` | Hanya transaksi debit. |
+| `Mutasi CR` | Hanya transaksi kredit. |
+| `Saldo` | Ringkasan per statement: saldo awal, mutasi CR/DB dan jumlahnya, saldo akhir, saldo akhir hitung, selisih, status. Bisa dimatikan jika sudah cukup dengan Saldo Awal/Akhir. |
+
+### Pemetaan Sheet
+
+Untuk setiap worksheet tabel, Anda bisa mengaktifkan/mematikannya, mengganti nama tab,
+mengatur urutan tab, serta memilih kolom, urutan kolom, dan judul kolomnya. Data yang tersedia:
+
+- Transaksi: Transaction ID, Statement ID, No. Rekening, Nama Rekening, Periode, Tanggal,
+  Keterangan, Normalized Description, CBG, Mutasi, Debit, Kredit, CR/DB, Saldo, Saldo Dicetak Bank,
+  Hal., Status Statement, Kategori, Subkategori, Metode, Skor, Status review, Catatan, File.
+- Statement: Statement ID, No. Rekening, Nama, Bank, Produk, Cabang, Mata Uang, Periode, Tanggal
+  Awal/Akhir, Saldo Awal, Mutasi CR/DB dan jumlahnya, Saldo Akhir, Saldo Akhir Hitung, Selisih,
+  Status, File, Jml Halaman.
+
+Mengubah pemetaan membuat ekspor berikutnya menulis ulang spreadsheet.
+
+### Spreadsheet tujuan
+
+Di halaman Export, pilih salah satu:
+
+- **Dibuat oleh Fira** (bawaan): spreadsheet baru dibuat saat ekspor pertama.
+- **Pilih dari Google Drive**: memakai spreadsheet yang sudah ada lewat Google Picker. Isi
+  `GOOGLE_PICKER_API_KEY` dan `GOOGLE_PROJECT_NUMBER` di `backend/.env`, lalu aktifkan
+  "Google Picker API" di proyek Google Cloud.
+- **Tempel URL**: hanya berhasil untuk spreadsheet yang sudah boleh diakses Fira (dibuat Fira, atau
+  pernah dipilih lewat Picker). Izin Google yang diminta tetap `drive.file`, jadi Fira tidak bisa membuka
+  file lain di Drive Anda.
+
+Aturan saat menulis ke spreadsheet yang sudah ada:
+
+- Fira mencatat worksheet yang ia tulis di setiap spreadsheet. Hanya worksheet itu yang dikosongkan
+  dan ditulis ulang; worksheet lain milik Anda tidak disentuh.
+- Jika nama worksheet di pemetaan sama dengan worksheet milik Anda, ekspor berhenti dan meminta
+  konfirmasi sebelum menimpanya. Halaman Export menampilkan status setiap worksheet sebelum ekspor:
+  dibuat baru, ditulis ulang, akan ditimpa, atau tidak disentuh.
+- Worksheet Fira yang tidak dipakai lagi (dimatikan atau diganti nama) tidak dihapus. Isinya
+  dikosongkan dan diberi catatan; Anda bisa menghapusnya sendiri.
 
 Aturan isi:
 
@@ -78,9 +120,9 @@ Aturan isi:
 - **Keterangan** = seluruh teks keterangan BCA digabung dalam satu sel, satu baris, tanpa diubah.
 - **Flag CR** diisi eksplisit (di PDF, kredit tidak diberi tanda).
 - Tanggal ditulis sebagai tanggal (format `dd/mm/yyyy`), nominal sebagai angka.
-- Worksheet yang dikelola aplikasi **ditulis ulang penuh** dari database pada setiap
-  ekspor, sehingga ekspor ulang tidak pernah menggandakan baris. Jangan menambah
-  data manual di worksheet tersebut; buat worksheet lain jika perlu.
+- Worksheet milik Fira **ditulis ulang penuh** dari database pada setiap ekspor, sehingga
+  ekspor ulang tidak pernah menggandakan baris. Jangan menambah data manual di worksheet tersebut;
+  buat worksheet lain jika perlu.
 - Hanya statement berstatus **Reconciled** yang diekspor.
 
 ## Rekonsiliasi
@@ -235,5 +277,5 @@ karena retensi; serta perubahan pengaturan. Setiap catatan menyimpan pelakunya (
 
 ## Belum termasuk
 
-- OCR untuk PDF hasil scan (format BCA digital tidak memerlukannya)
+- OCR untuk PDF hasil scan (tidak diperlukan: E-Statement BCA berupa PDF digital)
 - Bank/format lain

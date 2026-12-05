@@ -34,6 +34,7 @@ class FakeSheets:
         return {
             "spreadsheetId": spreadsheet_id,
             "spreadsheetUrl": f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit",
+            "properties": {"title": book["title"]},
             "sheets": [{"properties": dict(s["properties"]), "conditionalFormats": list(s["conditionalFormats"])}
                        for s in book["sheets"]],
         }
@@ -83,6 +84,14 @@ class FakeSheets:
             next(s for s in self.books[spreadsheet_id]["sheets"] if s["properties"]["title"] == title)["values"] = (
                 copy.deepcopy(d["values"]))
         return {}
+
+    def add_user_spreadsheet(self, sid, title, sheets: dict[str, list[list]]):
+        """Spreadsheet milik pengguna yang sudah berisi data (untuk test pilih spreadsheet)."""
+        self.books[sid] = {"title": title, "sheets": []}
+        for t, values in sheets.items():
+            sh = self._sheet(t)
+            sh["values"] = copy.deepcopy(values)
+            self.books[sid]["sheets"].append(sh)
 
     def values(self, spreadsheet_id, title):
         return next(s for s in self.books[spreadsheet_id]["sheets"] if s["properties"]["title"] == title)["values"]

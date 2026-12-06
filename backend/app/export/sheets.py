@@ -242,7 +242,7 @@ def write_workbook(backend: SheetsBackend, spreadsheet: dict, specs: list[SheetS
                     f"Buku kas “{spec.title}” harus dibatasi ke satu rekening (saldo berjalan satu rantai), tetapi "
                     f"ada {len(spec.ledger_accounts)} rekening. Isi nomor rekening untuk worksheet ini di Pemetaan Sheet.")
             rows_written += ledger.append_rows(backend, spreadsheet, spec.title, a1_sheet(spec.title),
-                                               spec.ledger_rows)
+                                               spec.ledger_rows, spec.dropdowns)
 
     # 4) Format.
     fmt: list[dict] = []

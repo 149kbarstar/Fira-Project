@@ -33,8 +33,9 @@ def init_engine(url: str | None = None) -> Engine:
     _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
     from app.categorize import seed_defaults
 
-    with _SessionLocal() as session:
-        seed_defaults(session)
+    if get_settings().seed_default_categories:
+        with _SessionLocal() as session:
+            seed_defaults(session)
     return _engine
 
 

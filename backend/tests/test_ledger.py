@@ -69,7 +69,11 @@ def test_fresh_tab_gets_header_rows_formulas_and_dropdowns(session, tmp_path):
     assert first[7] == float(st.transactions[0].running_balance)       # baris pertama: saldo dari statement
     assert vals[3][7] == '=IF(G4="DB",H3-F4,IF(G4="CR",H3+F4,"Error"))'  # selanjutnya: rumus berantai
     assert vals[3][9] == '=IF(G4="db","OUTCOME","INCOME")'
-    assert all(len(r) <= 10 and not any(r[8:9]) for r in vals[2:])  # kolom manual tidak ditulis
+    assert all(len(r) <= 13 and not r[8] for r in vals[2:])  # I (manual) tidak ditulis; L dan N–Z juga tidak
+    # K dan M dari kategori sistem (rule BIAYA ADM -> Beban / Biaya Bank); transaksi tanpa kategori: kosong.
+    by_desc = {r[3]: (r[10], r[12]) for r in vals[2:]}
+    assert by_desc["BIAYA ADM"] == ("Beban", "Biaya Bank") and by_desc["PAJAK BUNGA"] == ("Beban", "Pajak Bunga")
+    assert all(r[11] == "" for r in vals[2:] if len(r) > 11)  # L (Kategori Manual) kosong
     assert "USER_ENTERED" in fake.input_options
 
     cols = {r["setDataValidation"]["range"]["startColumnIndex"] for r in fake.requests if "setDataValidation" in r}
@@ -96,7 +100,7 @@ def test_existing_tab_is_only_appended_to_and_manual_cells_survive(session, tmp_
     assert after[:4] == before  # baris lama, termasuk isian manual dan rumus, tidak berubah
     assert len(after) == 4 + 6  # 7 transaksi sampel, 1 sudah ada di sheet (BIAYA ADM 30/09 30.000)
     assert after[4][:3] == [2025, "SEP", "02"] and after[4][7].startswith('=IF(G5="DB",H4-F5')
-    assert all(len(r) <= 10 for r in after[4:])  # baris baru hanya berisi A–J; kolom manual tidak ditulis
+    assert all(len(r) <= 13 for r in after[4:])  # baris baru hanya berisi A–M; kolom manual tidak ditulis
     assert [r[8] if len(r) > 8 else "" for r in after[4:]] == [""] * 6  # I kosong
 
     # Ekspor ulang tidak menggandakan baris.
@@ -161,3 +165,107 @@ def test_parse_sheet_row_and_dedupe_counts():
     values = [[], list(ledger.HEADERS), EXISTING[1]]  # satu yang sama sudah ada: dua lagi ditambahkan
     plan = ledger.plan_append(values, rows)
     assert (len(plan.rows), plan.skipped, plan.start_row, plan.fresh) == (2, 1, 4, False)
+
+
+def test_dropdowns_use_master_categories_or_fall_back_to_the_defaults(session, tmp_path):
+    _sample(session, tmp_path)
+    _enable(session)
+    fake = FakeSheets()
+    es.run_export(session, fake)
+
+    def lists():
+        return {r["setDataValidation"]["range"]["startColumnIndex"]:
+                [v["userEnteredValue"] for v in r["setDataValidation"]["rule"]["condition"]["values"]]
+                for r in fake.requests if "setDataValidation" in r}
+
+    assert lists()[10] == ["Beban", "Pendapatan", "Transfer & Kas"]  # master terisi: dipakai untuk K
+    assert "Biaya Bank" in lists()[12] and lists()[9] == ["INCOME", "OUTCOME"]
+
+    # Master kosong: dropdown tidak kosong, memakai daftar dari spreadsheet pengguna.
+    from app.models import Category, ClassificationRule, Transaction
+    session.query(ClassificationRule).delete()
+    session.query(Transaction).update({"category_id": None})
+    session.query(Category).update({"parent_id": None})
+    session.query(Category).delete()
+    session.commit()
+    assert es.ledger_dropdowns(session)[2][1] == ledger.CATEGORY_LIST
+    assert es.ledger_dropdowns(session)[3][1] == ledger.SUBCATEGORY_LIST
+
+
+def test_next_month_continues_below_the_previous_month(session, tmp_path):
+    st = _sample(session, tmp_path)
+    _enable(session)
+    fake = FakeSheets()
+    batch = es.run_export(session, fake)
+    sid = batch.spreadsheet_id
+    assert len(fake.values(sid, TAB)) == 2 + 7  # September: baris 3–9
+
+    rows = [Row("02/10", "BIAYA ADM", [], D("30000.00"), "DB"), Row("05/10", "BUNGA", [], D("1000.00"), "CR")]
+    rows[-1].saldo = st.closing_balance - D("30000.00") + D("1000.00")
+    pdf = make_statement_pdf(tmp_path / "o.pdf", rows, opening=st.closing_balance, period="OKTOBER 2025",
+                             opening_date="01/10")
+    ingest_pdf(session, "o.pdf", pdf.read_bytes())
+    b2 = es.run_export(session, fake)
+    assert b2.spreadsheet_id == sid  # spreadsheet yang sama, bukan yang baru
+    vals = fake.values(sid, TAB)
+    assert len(vals) == 2 + 9 and [r[1] for r in vals[9:]] == ["OKT", "OKT"]
+    assert vals[9][7] == '=IF(G10="DB",H9-F10,IF(G10="CR",H9+F10,"Error"))'  # baris 10 melanjutkan baris 9
+    assert fake.calls.count("create") == 1
+
+
+def test_default_master_is_empty_unless_seeding_is_enabled(tmp_path, monkeypatch):
+    from app import config, db
+    from app.models import Category
+
+    monkeypatch.setenv("SEED_DEFAULT_CATEGORIES", "false")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'empty.db'}")
+    config.get_settings.cache_clear()
+    db.init_engine()
+    s = next(db.get_session())
+    assert s.query(Category).count() == 0
+
+
+def test_upload_runs_ai_when_enabled_and_never_fails_the_upload(tmp_path, monkeypatch):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from app import ai_suggest, config
+    from app.main import create_app
+    from app.models import Transaction
+
+    monkeypatch.setenv("AI_SUGGESTIONS_ENABLED", "true")
+    config.get_settings.cache_clear()
+
+    class FakeAI:
+        def __init__(self):
+            self.calls = 0
+
+        def classify(self, system, user):
+            self.calls += 1
+            cats = {line.split(": ", 1)[1].split(" [")[0]: int(line.split(":")[0])
+                    for line in user.split("Transaksi")[0].splitlines() if line[:1].isdigit()}
+            ref = next(l.split("|")[0].strip() for l in user.splitlines() if l.startswith("t1 |"))
+            return json.dumps({"results": [{"ref": ref, "category_id": cats["Beban › Pembayaran Supplier"],
+                                            "confidence": 0.9, "reason": "supplier"}]})
+
+    rows = [Row("03/09", "TRSF E-BANKING DB", ["0309/FTSCY/WS95031", "SUPPLIER MAJU"], D("500000.00"), "DB")]
+    rows[0].saldo = D("99500000.00")
+    pdf = make_statement_pdf(tmp_path / "u.pdf", rows, opening=D("100000000.00")).read_bytes()
+
+    ai = FakeAI()
+    client = TestClient(create_app(sheets_backend_dep=FakeSheets, ai_client_dep=lambda: ai))
+    r = client.post("/api/statements", files={"file": ("u.pdf", pdf, "application/pdf")})
+    assert r.status_code == 200 and ai.calls == 1
+    from app import db
+    with next(db.get_session()) as s:
+        t = s.query(Transaction).one()
+        assert t.classification_method == "ai" and t.category.label == "Beban › Pembayaran Supplier"
+
+    # AI gagal: upload tetap berhasil, kategori dikosongkan.
+    def broken():
+        raise ai_suggest.AISuggestionError("kredensial belum diatur")
+
+    client = TestClient(create_app(sheets_backend_dep=FakeSheets, ai_client_dep=broken))
+    pdf2 = make_statement_pdf(tmp_path / "u2.pdf", rows, opening=D("100000000.00"), account="7777777777").read_bytes()
+    assert client.post("/api/statements", files={"file": ("u2.pdf", pdf2, "application/pdf")}).status_code == 200

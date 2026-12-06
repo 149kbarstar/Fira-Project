@@ -1,7 +1,7 @@
 """Worksheet "buku kas" dengan format spreadsheet pengguna (tab CDN 441).
 
 Tata letak: baris 1 dibiarkan, judul kolom di baris 2, data mulai baris 3. Kolom A–G
-(+ rumus H, J) diisi Fira; kolom lain (I, K–Z; R dan S hanya judul) adalah isian manual atau milik
+(+ rumus H, J) serta K dan M (kategori sistem) diisi Fira; kolom lain (I, L, N–Z; R dan S hanya judul) adalah isian manual atau milik
 pengguna dan TIDAK PERNAH ditulis. Worksheet ini hanya ditambah di bawah: baris yang sudah
 ada tidak diubah, dan transaksi yang sudah ada di sheet (tanggal + nominal + CR/DB sama)
 dilewati, sehingga ekspor ulang tidak menggandakan baris.
@@ -55,8 +55,6 @@ SUBCATEGORY_LIST = [
     "Rumput Sintetis", "Jasa Cleaning", "Plunge Pool", "Grafik Tim", "Iklan", "Pajak", "Operational - Transport",
     "Reimburse", "Sumbangan", "Design", "Notaris", "Tanah",
 ]
-# (indeks kolom, daftar)
-DROPDOWNS = [(8, PLOT_LIST), (9, IO_LIST), (10, CATEGORY_LIST), (12, SUBCATEGORY_LIST)]
 
 
 class LedgerError(Exception):
@@ -71,6 +69,8 @@ class LedgerRow:
     flag: str  # "DB" | "CR"
     balance: Decimal | None  # saldo berjalan; dipakai hanya jika ini baris pertama di sheet kosong
     account_number: str = ""
+    category: str = ""     # kolom K (induk kategori); kosong jika belum terkategori
+    subcategory: str = ""  # kolom M
 
 
 def month_label(d: date) -> str:
@@ -150,7 +150,7 @@ def plan_append(values: list[list], candidates: list[LedgerRow]) -> LedgerPlan:
 def sheet_values(plan: LedgerPlan) -> dict:
     """Sel yang ditulis, per jenis: nilai biasa (RAW) dan rumus (USER_ENTERED), per rentang kolom."""
     first = plan.start_row
-    raw_rows, h, j = [], [], []
+    raw_rows, h, j, k, m = [], [], [], [], []
     for i, r in enumerate(plan.rows):
         n = first + i
         raw_rows.append([
@@ -162,7 +162,9 @@ def sheet_values(plan: LedgerPlan) -> dict:
         else:
             h.append([f'=IF(G{n}="DB",H{n - 1}-F{n},IF(G{n}="CR",H{n - 1}+F{n},"Error"))'])
         j.append([f'=IF(G{n}="db","OUTCOME","INCOME")'])
-    return {"raw": raw_rows, "h": h, "j": j}
+        k.append([r.category])
+        m.append([r.subcategory])
+    return {"raw": raw_rows, "h": h, "j": j, "k": k, "m": m}
 
 
 def _grid(sheet_id: int, r0=None, r1=None, c0=None, c1=None) -> dict:
@@ -220,16 +222,23 @@ def fresh_format_requests(sheet_id: int) -> list[dict]:
     return reqs
 
 
-def validation_requests(sheet_id: int, first_row: int, last_row: int) -> list[dict]:
+def dropdown_lists(categories: list[str] | None = None, subcategories: list[str] | None = None) -> list[tuple]:
+    """Daftar dropdown: K dan M dari master kategori bila sudah terisi, kalau tidak dari daftar bawaan
+    (dari spreadsheet pengguna), sehingga dropdown tidak pernah kosong."""
+    return [(8, PLOT_LIST), (9, IO_LIST), (10, categories or CATEGORY_LIST), (12, subcategories or SUBCATEGORY_LIST)]
+
+
+def validation_requests(sheet_id: int, first_row: int, last_row: int, dropdowns: list[tuple] | None = None) -> list[dict]:
     """Dropdown untuk baris baru (nomor baris Sheets, inklusif). L (Kategori Manual) sengaja tidak ada."""
     return [{"setDataValidation": {
         "range": _grid(sheet_id, first_row - 1, last_row, col, col + 1),
         "rule": {"condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": v} for v in items]},
                  "showCustomUi": True, "strict": False},
-    }} for col, items in DROPDOWNS]
+    }} for col, items in (dropdowns or dropdown_lists())]
 
 
-def append_rows(backend, spreadsheet: dict, title: str, a1: str, candidates: list[LedgerRow]) -> int:
+def append_rows(backend, spreadsheet: dict, title: str, a1: str, candidates: list[LedgerRow],
+                dropdowns: list[tuple] | None = None) -> int:
     """Tambahkan transaksi baru ke tab `title`. Mengembalikan jumlah baris yang ditambahkan."""
     sid = spreadsheet["spreadsheetId"]
     sheet = next(s for s in spreadsheet["sheets"] if s["properties"]["title"] == title)
@@ -250,7 +259,12 @@ def append_rows(backend, spreadsheet: dict, title: str, a1: str, candidates: lis
             {"range": f"{a1}!H{first}:H{last}", "values": cells["h"]},
             {"range": f"{a1}!J{first}:J{last}", "values": cells["j"]},
         ], value_input_option="USER_ENTERED")
-        fmt += validation_requests(sheet_id, first, last)
+        # Kategori dari sistem (K, M) sebagai teks biasa; kolom L dan lainnya tidak disentuh.
+        backend.values_batch_update(sid, [
+            {"range": f"{a1}!K{first}:K{last}", "values": cells["k"]},
+            {"range": f"{a1}!M{first}:M{last}", "values": cells["m"]},
+        ])
+        fmt += validation_requests(sheet_id, first, last, dropdowns)
     elif data:
         backend.values_batch_update(sid, data)
     if fmt:

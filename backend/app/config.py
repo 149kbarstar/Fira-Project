@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # Saran kategori dari Claude. Mengirim keterangan transaksi + arah DB/CR ke API Anthropic,
     # jadi harus diaktifkan secara sadar oleh pemilik data. Kredensial: `ant auth login` atau ANTHROPIC_API_KEY.
     ai_suggestions_enabled: bool = False
+    # Master kategori bawaan (Pendapatan/Beban/...) hanya untuk demo dan tes. Bawaan: master kosong,
+    # diisi pengguna di halaman Kategori.
+    seed_default_categories: bool = False
     ai_model: str = "claude-opus-5-5"
 
     @property

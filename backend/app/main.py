@@ -239,6 +239,21 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
             return Response('{"ok": false}', status_code=503, media_type="application/json")
         return {"ok": True}
 
+    def auto_ai_categorize(session: Session, st: Statement) -> None:
+        """Saran AI untuk transaksi yang belum terpetakan oleh rule/histori. Hanya jika AI diaktifkan di .env.
+        Gagalnya AI tidak menggagalkan upload; kategori dibiarkan kosong dan bisa diisi di spreadsheet."""
+        if not get_settings().ai_suggestions_enabled:
+            return
+        ids = [t.id for t in st.transactions if t.review_status == ReviewStatus.UNCATEGORIZED]
+        if not ids:
+            return
+        try:
+            category_service.run_ai(session, ai_client_dep(), ids)
+        except (ai_suggest.AISuggestionError, HTTPException) as exc:
+            record_error("ai", exc)
+        except Exception as exc:  # jangan sampai upload gagal karena layanan AI
+            record_error("ai", exc)
+
     @app.post("/api/statements", dependencies=auth)
     async def upload(file: UploadFile = File(...), replace: bool = Form(False),
                      session: Session = Depends(get_session)):
@@ -251,6 +266,7 @@ def create_app(sheets_backend_dep: Callable[..., SheetsBackend] = get_sheets_bac
             if existing is not None:
                 detail["existing_id"] = existing.id
             raise HTTPException(exc.status_code, detail) from exc
+        auto_ai_categorize(session, st)
         return statement_detail(load(session, st.id))
 
     @app.get("/api/statements", dependencies=auth)

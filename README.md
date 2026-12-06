@@ -126,6 +126,10 @@ data mulai baris 3. Nonaktif secara bawaan; aktifkan di Pemetaan Sheet, isi nama
   ekspor ulang atau mengunggah PDF bulan lama tidak menggandakan baris.
 - Tab yang sudah ada harus punya judul YYYY/MMM/DATE/DESCRIPTION/…/TRANSACTION AMOUNT/CR/DB di baris 2;
   jika tidak, Fira berhenti tanpa menulis apa pun.
+- Kolom K (Category) dan M (SubCategory) diisi kategori sistem (induk dan anak di master kategori), termasuk
+  saran AI yang belum disetujui; kosong bila tidak terkategori. Kolom L dan N–S tetap kosong (hanya judul).
+- Bulan berikutnya otomatis melanjutkan nomor baris dan rantai BALANCE di bawah bulan sebelumnya, di
+  spreadsheet yang sama.
 - Baris baru mendapat dropdown di I, J, K, M (daftar dari spreadsheet Anda, ada di `app/export/ledger.py`);
   kolom L (Kategori Manual) sengaja tanpa dropdown.
 - Tab baru dibuat dengan warna judul, kolom beku, dan kolom T–Z tersembunyi seperti aslinya.
@@ -201,7 +205,13 @@ Master kategori dan rule awal (bisa diubah):
 
 ### Saran AI (opsional)
 
-Mati secara default. Untuk mengaktifkan, isi di `backend/.env`:
+Mati secara default. Jika diaktifkan, AI dijalankan **otomatis saat upload** untuk transaksi yang belum
+terpetakan oleh rule atau histori, dan hasilnya langsung dipakai di kolom K/M buku kas tanpa menunggu
+persetujuan; checker memvalidasinya sesudahnya di spreadsheet. Kegagalan AI tidak menggagalkan upload
+(kategori dibiarkan kosong). Master kategori bawaan di atas hanya terisi jika `SEED_DEFAULT_CATEGORIES=true`;
+secara default master kosong dan diisi di halaman Kategori (induk → kolom K, anak → kolom M, juga menjadi
+isi dropdown K dan M untuk baris baru; selama master kosong dipakai daftar dari spreadsheet Anda).
+ Untuk mengaktifkan, isi di `backend/.env`:
 
 ```
 AI_SUGGESTIONS_ENABLED=true

@@ -42,6 +42,7 @@ class SheetSpec:
     append_only: bool = False
     ledger_rows: list[ledger.LedgerRow] = field(default_factory=list)
     ledger_accounts: list[str] = field(default_factory=list)
+    dropdowns: list[tuple] | None = None  # daftar dropdown buku kas (lihat ledger.dropdown_lists)
 
     def add(self, row: list[Cell]) -> int:
         self.rows.append(row)
@@ -153,7 +154,18 @@ def build_table_sheet(sheet: dict, statements: list[Statement]) -> SheetSpec:
     return spec
 
 
-def build_ledger_sheet(sheet: dict, statements: list[Statement]) -> SheetSpec:
+def ledger_category(t) -> tuple[str, str]:
+    """(K, M) dari kategori sistem. Saran yang belum disetujui (mis. dari AI) tetap dipakai: pengguna
+    memvalidasinya sesudahnya di spreadsheet."""
+    c = t.category
+    if c is None:
+        return "", ""
+    if c.parent is not None:
+        return c.parent.name, c.name
+    return c.name, ""
+
+
+def build_ledger_sheet(sheet: dict, statements: list[Statement], dropdowns: list[tuple] | None = None) -> SheetSpec:
     """Buku kas format CDN. `rows` hanya untuk preview: semua baris kandidat (yang sudah ada di sheet
     akan dilewati saat penulisan)."""
     wanted = (sheet.get("account_number") or "").strip()
@@ -161,16 +173,18 @@ def build_ledger_sheet(sheet: dict, statements: list[Statement]) -> SheetSpec:
     spec = SheetSpec(title=sheet["title"], append_only=True, frozen_rows=ledger.HEADER_ROW,
                      money_cols=[5, 7], col_widths=list(ledger.COL_WIDTHS))
     spec.ledger_accounts = sorted({s.account_number for s in chosen})
+    spec.dropdowns = dropdowns
     for st in chosen:
         for t in st.transactions:
+            k, m = ledger_category(t)
             spec.ledger_rows.append(ledger.LedgerRow(
                 tx_date=t.tx_date, description=(t.description or "").strip(), amount=t.amount, flag=t.flag,
-                balance=t.running_balance, account_number=st.account_number))
+                balance=t.running_balance, account_number=st.account_number, category=k, subcategory=m))
     spec.add([])
     spec.header_rows.append(spec.add(list(ledger.HEADERS)))
     for r in spec.ledger_rows:
         spec.add([r.tx_date.year, ledger.month_label(r.tx_date), f"{r.tx_date.day:02d}", r.description, "",
-                  r.amount, r.flag, r.balance])
+                  r.amount, r.flag, r.balance, "", "", r.category, "", r.subcategory])
     return spec
 
 
@@ -190,7 +204,8 @@ def build_saldo_sheet(statements: list[Statement]) -> SheetSpec:
     return build_table_sheet(_default_sheet("saldo"), statements)
 
 
-def build_workbook(statements: list[Statement], config: dict | None = None) -> list[SheetSpec]:
+def build_workbook(statements: list[Statement], config: dict | None = None,
+                   dropdowns: list[tuple] | None = None) -> list[SheetSpec]:
     """Worksheet sesuai urutan dan pengaturan di pemetaan (default jika None)."""
     config = config or mapping.default_mapping()
     sheets: list[SheetSpec] = []
@@ -203,7 +218,7 @@ def build_workbook(statements: list[Statement], config: dict | None = None) -> l
                 by_account.setdefault(st.account_number, []).append(st)
             sheets += [build_account_sheet(sts, sheet["title"]) for _, sts in sorted(by_account.items())]
         elif sheet["key"] == "ledger":
-            sheets.append(build_ledger_sheet(sheet, statements))
+            sheets.append(build_ledger_sheet(sheet, statements, dropdowns))
         else:
             sheets.append(build_table_sheet(sheet, statements))
     return sheets

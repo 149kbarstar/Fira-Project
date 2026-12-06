@@ -17,6 +17,7 @@ def isolated_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
     monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "files"))
     monkeypatch.setenv("AUTH_MODE", "none")
+    monkeypatch.setenv("SEED_DEFAULT_CATEGORIES", "true")  # tes memakai master bawaan
     config.get_settings.cache_clear()
     db.init_engine()
     yield

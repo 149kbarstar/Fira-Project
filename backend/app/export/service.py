@@ -21,12 +21,13 @@ from sqlalchemy.orm import Session, selectinload
 from app.config import get_settings
 from app.export import mapping
 from app.export.layout import SheetSpec, build_workbook
+from app.export import ledger
 from app.export.ledger import LedgerError
 from app.export.sheets import (
     SheetsBackend, ensure_spreadsheet, legacy_managed, overwrite_conflicts, sheet_titles, write_workbook,
 )
 from app.google_auth import get_setting, set_setting
-from app.models import ExportBatch, Statement, StatementStatus
+from app.models import Category, ExportBatch, Statement, StatementStatus
 from app.security import record_error, redact
 from app.services import audit
 
@@ -58,6 +59,18 @@ def load_statements(session: Session) -> tuple[list[Statement], list[Statement]]
     included = [s for s in rows if s.status in StatementStatus.EXPORTABLE]
     held = [s for s in rows if s.status not in StatementStatus.EXPORTABLE]
     return included, held
+
+
+def ledger_dropdowns(session: Session) -> list[tuple]:
+    """Dropdown K/M buku kas dari master kategori (induk -> K, anak -> M); kosong -> daftar bawaan."""
+    cats = session.scalars(select(Category).where(Category.active.is_(True)).order_by(Category.name)).all()
+    top = [c.name for c in cats if c.parent_id is None]
+    sub = sorted({c.name for c in cats if c.parent_id is not None})
+    return ledger.dropdown_lists(top, sub)
+
+
+def build_specs(session: Session, statements: list[Statement], config: dict | None = None) -> list[SheetSpec]:
+    return build_workbook(statements, config or mapping.load(session), ledger_dropdowns(session))
 
 
 def idempotency_key(spreadsheet_id: str | None, statements: list[Statement], config: dict | None = None) -> str:
@@ -147,7 +160,7 @@ def target_info(session: Session, backend: SheetsBackend | None) -> dict:
             "source": get_setting(session, "spreadsheet_source") or ("created" if sid else None),
             "title": None, "accessible": None, "worksheets": [], "conflicts": []}
     included, _ = load_statements(session)
-    specs = build_workbook(included, mapping.load(session)) if included else []
+    specs = build_specs(session, included) if included else []
     planned = [s.title for s in specs]
     append_only = {s.title for s in specs if s.append_only}
     if not sid or backend is None:
@@ -183,7 +196,7 @@ def target_info(session: Session, backend: SheetsBackend | None) -> dict:
 
 def preview(session: Session, max_rows: int = 30) -> dict:
     included, held = load_statements(session)
-    specs = build_workbook(included, mapping.load(session)) if included else []
+    specs = build_specs(session, included) if included else []
     return {
         "spreadsheet_url": get_setting(session, "spreadsheet_url"),
         "included": [s.statement_key for s in included],
@@ -219,7 +232,7 @@ def run_export(session: Session, backend: SheetsBackend, force: bool = False,
         if done is not None:
             return done  # isi tidak berubah sejak ekspor terakhir yang berhasil
 
-    specs = build_workbook(included, config)
+    specs = build_specs(session, included, config)
     batch = ExportBatch(
         id=str(uuid.uuid4()), idempotency_key=key, spreadsheet_id=spreadsheet_id or "(baru)",
         statement_keys=json.dumps([s.statement_key for s in included]), status="running",

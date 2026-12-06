@@ -7,6 +7,7 @@ import { pickSpreadsheet } from "@/lib/picker";
 
 const STATE: Record<WorksheetState, [string, string]> = {
   new: ["Dibuat baru", "muted"],
+  append: ["Milik Anda — hanya ditambah baris di bawah", "ok"],
   overwrite: ["Ditulis ulang (milik Fira)", ""],
   conflict: ["Milik Anda — akan DITIMPA", "bad"],
   stale: ["Tidak dipakai lagi — dikosongkan", "muted"],

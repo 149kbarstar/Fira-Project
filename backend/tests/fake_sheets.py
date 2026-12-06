@@ -11,6 +11,8 @@ class FakeSheets:
         self.books: dict[str, dict] = {}
         self.calls: list[str] = []
         self.fail_next_values_update = False
+        self.requests: list[dict] = []  # semua request batchUpdate yang diterima
+        self.input_options: list[str] = []
         self._next_sheet_id = 100
 
     def _sheet(self, title):
@@ -45,6 +47,7 @@ class FakeSheets:
     def batch_update(self, spreadsheet_id, requests):
         self.calls.append("batch_update")
         book = self.books[spreadsheet_id]
+        self.requests += requests
         for r in requests:
             if "addSheet" in r:
                 book["sheets"].append(self._sheet(r["addSheet"]["properties"]["title"]))
@@ -74,16 +77,49 @@ class FakeSheets:
             next(s for s in self.books[spreadsheet_id]["sheets"] if s["properties"]["title"] == title)["values"] = []
         return {}
 
-    def values_batch_update(self, spreadsheet_id, data):
+    @staticmethod
+    def _col(letters):
+        n = 0
+        for ch in letters:
+            n = n * 26 + ord(ch) - 64
+        return n - 1
+
+    def _start(self, a1):
+        """(indeks baris, indeks kolom) dari bagian sel pertama pada rentang A1, 0-based."""
+        m = re.search(r"!([A-Z]+)(\d+)", a1)
+        return int(m[2]) - 1, self._col(m[1])
+
+    def values_batch_update(self, spreadsheet_id, data, value_input_option="RAW"):
         self.calls.append("values_update")
+        self.input_options.append(value_input_option)
         if self.fail_next_values_update:
             self.fail_next_values_update = False
             raise RuntimeError("koneksi terputus")
         for d in data:
             title = self._title(d["range"])
-            next(s for s in self.books[spreadsheet_id]["sheets"] if s["properties"]["title"] == title)["values"] = (
-                copy.deepcopy(d["values"]))
+            sheet = next(s for s in self.books[spreadsheet_id]["sheets"] if s["properties"]["title"] == title)
+            r0, c0 = self._start(d["range"])
+            grid = sheet["values"]
+            for i, row in enumerate(copy.deepcopy(d["values"])):
+                while len(grid) <= r0 + i:
+                    grid.append([])
+                line = grid[r0 + i]
+                while len(line) < c0 + len(row):
+                    line.append("")
+                line[c0:c0 + len(row)] = row
         return {}
+
+    def values_get(self, spreadsheet_id, a1_range):
+        self.calls.append("values_get")
+        title = self._title(a1_range)
+        sheet = next(s for s in self.books[spreadsheet_id]["sheets"] if s["properties"]["title"] == title)
+        r0, c0 = self._start(a1_range)
+        m = re.search(r"!([A-Z]+)\d+:([A-Z]+)", a1_range)
+        c1 = self._col(m[2]) + 1 if m else None
+        out = [[("" if c == "" else c) for c in row[c0:c1]] for row in sheet["values"][r0:]]
+        while out and not any(str(c) != "" for c in out[-1]):
+            out.pop()  # Sheets API membuang baris kosong di ujung
+        return out
 
     def add_user_spreadsheet(self, sid, title, sheets: dict[str, list[list]]):
         """Spreadsheet milik pengguna yang sudah berisi data (untuk test pilih spreadsheet)."""

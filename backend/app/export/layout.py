@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from app.export import mapping
+from app.export import ledger, mapping
 from app.export.mapping import METHOD_LABEL, REVIEW_LABEL, STATUS_LABEL, category_parts  # noqa: F401
 from app.models import Statement
 
@@ -38,6 +38,10 @@ class SheetSpec:
     colored_cols: list[int] = field(default_factory=list)  # diwarnai merah (DB) / hijau (CR) mengikuti flag_col
     col_widths: list[int] = field(default_factory=list)
     frozen_rows: int = 0
+    # Worksheet "buku kas": hanya menambah baris di bawah, tidak pernah dikosongkan/ditimpa.
+    append_only: bool = False
+    ledger_rows: list[ledger.LedgerRow] = field(default_factory=list)
+    ledger_accounts: list[str] = field(default_factory=list)
 
     def add(self, row: list[Cell]) -> int:
         self.rows.append(row)
@@ -149,6 +153,27 @@ def build_table_sheet(sheet: dict, statements: list[Statement]) -> SheetSpec:
     return spec
 
 
+def build_ledger_sheet(sheet: dict, statements: list[Statement]) -> SheetSpec:
+    """Buku kas format CDN. `rows` hanya untuk preview: semua baris kandidat (yang sudah ada di sheet
+    akan dilewati saat penulisan)."""
+    wanted = (sheet.get("account_number") or "").strip()
+    chosen = [s for s in _sort(statements) if not wanted or s.account_number == wanted]
+    spec = SheetSpec(title=sheet["title"], append_only=True, frozen_rows=ledger.HEADER_ROW,
+                     money_cols=[5, 7], col_widths=list(ledger.COL_WIDTHS))
+    spec.ledger_accounts = sorted({s.account_number for s in chosen})
+    for st in chosen:
+        for t in st.transactions:
+            spec.ledger_rows.append(ledger.LedgerRow(
+                tx_date=t.tx_date, description=(t.description or "").strip(), amount=t.amount, flag=t.flag,
+                balance=t.running_balance, account_number=st.account_number))
+    spec.add([])
+    spec.header_rows.append(spec.add(list(ledger.HEADERS)))
+    for r in spec.ledger_rows:
+        spec.add([r.tx_date.year, ledger.month_label(r.tx_date), f"{r.tx_date.day:02d}", r.description, "",
+                  r.amount, r.flag, r.balance])
+    return spec
+
+
 def _default_sheet(key: str) -> dict:
     return next(s for s in mapping.default_mapping()["sheets"] if s["key"] == key)
 
@@ -177,6 +202,8 @@ def build_workbook(statements: list[Statement], config: dict | None = None) -> l
             for st in statements:
                 by_account.setdefault(st.account_number, []).append(st)
             sheets += [build_account_sheet(sts, sheet["title"]) for _, sts in sorted(by_account.items())]
+        elif sheet["key"] == "ledger":
+            sheets.append(build_ledger_sheet(sheet, statements))
         else:
             sheets.append(build_table_sheet(sheet, statements))
     return sheets

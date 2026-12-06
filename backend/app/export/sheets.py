@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Protocol
 
+from app.export import ledger
 from app.export.layout import SheetSpec
 
 SHEETS_EPOCH = date(1899, 12, 30)
@@ -31,7 +32,8 @@ class SheetsBackend(Protocol):
     def get_spreadsheet(self, spreadsheet_id: str) -> dict: ...
     def batch_update(self, spreadsheet_id: str, requests: list[dict]) -> dict: ...
     def values_batch_clear(self, spreadsheet_id: str, ranges: list[str]) -> dict: ...
-    def values_batch_update(self, spreadsheet_id: str, data: list[dict]) -> dict: ...
+    def values_batch_update(self, spreadsheet_id: str, data: list[dict], value_input_option: str = "RAW") -> dict: ...
+    def values_get(self, spreadsheet_id: str, a1_range: str) -> list[list]: ...
 
 
 class GoogleSheetsBackend:
@@ -62,10 +64,15 @@ class GoogleSheetsBackend:
     def values_batch_clear(self, spreadsheet_id, ranges):
         return self._svc.values().batchClear(spreadsheetId=spreadsheet_id, body={"ranges": ranges}).execute()
 
-    def values_batch_update(self, spreadsheet_id, data):
+    def values_batch_update(self, spreadsheet_id, data, value_input_option="RAW"):
         return self._svc.values().batchUpdate(
-            spreadsheetId=spreadsheet_id, body={"valueInputOption": "RAW", "data": data}
+            spreadsheetId=spreadsheet_id, body={"valueInputOption": value_input_option, "data": data}
         ).execute()
+
+    def values_get(self, spreadsheet_id, a1_range):
+        r = self._svc.values().get(spreadsheetId=spreadsheet_id, range=a1_range,
+                                   valueRenderOption="UNFORMATTED_VALUE").execute()
+        return r.get("values", [])
 
 
 def a1_sheet(title: str) -> str:
@@ -94,7 +101,8 @@ def sheet_titles(spreadsheet: dict) -> list[str]:
 
 def overwrite_conflicts(spreadsheet: dict, specs: list[SheetSpec], managed: set[str]) -> list[str]:
     """Worksheet yang sudah ada, bukan milik Fira, tetapi namanya akan dipakai ekspor."""
-    wanted = {s.title for s in specs}
+    # Worksheet buku kas hanya ditambah di bawah, jadi tidak pernah dianggap "ditimpa".
+    wanted = {s.title for s in specs if not s.append_only}
     return [t for t in sheet_titles(spreadsheet) if t in wanted and t not in managed]
 
 
@@ -210,7 +218,9 @@ def write_workbook(backend: SheetsBackend, spreadsheet: dict, specs: list[SheetS
 
     # 2) Kosongkan isi worksheet yang akan ditulis dan worksheet lama milik Fira yang tidak dipakai lagi.
     wanted = {s.title for s in specs}
-    to_clear = [a1_sheet(t) for t in existing if t in wanted or t in managed]
+    append_titles = {s.title for s in specs if s.append_only}
+    # Tab buku kas (append_only) tidak pernah dikosongkan, juga bila namanya ada di `managed`.
+    to_clear = [a1_sheet(t) for t in existing if (t in wanted or t in managed) and t not in append_titles]
     if to_clear:
         backend.values_batch_clear(sid, to_clear)
 
@@ -218,14 +228,27 @@ def write_workbook(backend: SheetsBackend, spreadsheet: dict, specs: list[SheetS
     data = []
     rows_written = 0
     for spec in specs:
+        if spec.append_only:
+            continue
         values = [[to_cell(v) for v in row] for row in spec.rows]
         rows_written += len(values)
         data.append({"range": f"{a1_sheet(spec.title)}!A1", "values": values})
-    backend.values_batch_update(sid, data)
+    if data:
+        backend.values_batch_update(sid, data)
+    for spec in specs:
+        if spec.append_only:
+            if len(spec.ledger_accounts) > 1:
+                raise ledger.LedgerError(
+                    f"Buku kas “{spec.title}” harus dibatasi ke satu rekening (saldo berjalan satu rantai), tetapi "
+                    f"ada {len(spec.ledger_accounts)} rekening. Isi nomor rekening untuk worksheet ini di Pemetaan Sheet.")
+            rows_written += ledger.append_rows(backend, spreadsheet, spec.title, a1_sheet(spec.title),
+                                               spec.ledger_rows)
 
     # 4) Format.
     fmt: list[dict] = []
     for spec in specs:
+        if spec.append_only:
+            continue  # format tab buku kas hanya diatur saat tab dibuat (ledger.append_rows)
         sheet = existing[spec.title]
         fmt += format_requests(spec, sheet["properties"]["sheetId"], len(sheet.get("conditionalFormats", [])))
     stale = [t for t in existing if t in managed and t not in wanted]

@@ -61,7 +61,8 @@ export default function MappingPage() {
       <h1>Pemetaan Sheet</h1>
       <p className="sub">
         Pilih worksheet yang diekspor, nama tab, urutan, serta kolom dan judul kolomnya. Isi worksheet selalu
-        ditulis ulang penuh dari database, jadi jangan menambah data manual di worksheet ini.
+        ditulis ulang penuh dari database, jadi jangan menambah data manual di worksheet ini. Pengecualian:
+        “Buku kas (format CDN)” hanya menambah baris di bawah dan aman untuk kolom isian manual.
       </p>
       <ErrorBox error={error} />
       {info && <div className="alert okay">{info}</div>}
@@ -91,7 +92,8 @@ function SheetCard({ sheet, catalog, index, count, onChange, onMove }: {
   onMove: (d: number) => void;
 }) {
   const type = catalog.sheet_types.find((t) => t.key === sheet.key)!;
-  const fields = type.source === "account" ? [] : catalog.fields[type.source];
+  const fixed = type.source === "account" || type.source === "ledger"; // tata letak kolom tetap
+  const fields = fixed ? [] : catalog.fields[type.source as "transactions" | "statements"];
   const byKey = useMemo(() => Object.fromEntries(fields.map((f) => [f.key, f])), [fields]);
   const cols = sheet.columns ?? [];
   const unused = fields.filter((f) => !cols.some((c) => c.field === f.key));
@@ -109,6 +111,13 @@ function SheetCard({ sheet, catalog, index, count, onChange, onMove }: {
             onChange={(e) => onChange({ title: e.target.value })} />
         </label>
         {type.source === "account" && <span className="muted">contoh: “{sheet.title}1234567890”</span>}
+        {type.source === "ledger" && (
+          <label style={{ flexDirection: "row", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}>
+            No. rekening
+            <input type="text" value={sheet.account_number ?? ""} placeholder="wajib bila ada >1 rekening"
+              style={{ minWidth: 200 }} onChange={(e) => onChange({ account_number: e.target.value })} />
+          </label>
+        )}
         <span style={{ marginLeft: "auto" }}>
           <button className="btn ghost sm" disabled={index === 0} onClick={() => onMove(-1)} title="Naikkan">↑</button>{" "}
           <button className="btn ghost sm" disabled={index === count - 1} onClick={() => onMove(1)} title="Turunkan">↓</button>
@@ -116,7 +125,7 @@ function SheetCard({ sheet, catalog, index, count, onChange, onMove }: {
       </div>
       <p className="muted" style={{ margin: "6px 0" }}>{type.description}</p>
 
-      {type.source !== "account" && sheet.enabled && (
+      {!fixed && sheet.enabled && (
         <>
           <table className="t">
             <thead><tr><th style={{ width: 40 }}>Kol.</th><th>Data</th><th>Judul kolom</th><th style={{ width: 140 }}></th></tr></thead>

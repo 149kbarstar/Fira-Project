@@ -195,15 +195,15 @@ export type RetentionPlan = {
 };
 
 export type MappingColumn = { field: string; header: string };
-export type MappingSheet = { key: string; enabled: boolean; title: string; columns?: MappingColumn[] };
+export type MappingSheet = { key: string; enabled: boolean; title: string; columns?: MappingColumn[]; account_number?: string };
 export type MappingConfig = { sheets: MappingSheet[] };
 export type MappingCatalog = {
-  sheet_types: { key: string; label: string; source: "account" | "transactions" | "statements"; description: string }[];
+  sheet_types: { key: string; label: string; source: "account" | "ledger" | "transactions" | "statements"; description: string }[];
   fields: Record<"transactions" | "statements", { key: string; label: string; kind: string }[]>;
 };
 export type MappingResponse = { config: MappingConfig; default: MappingConfig; catalog: MappingCatalog };
 
-export type WorksheetState = "new" | "overwrite" | "conflict" | "stale" | "untouched";
+export type WorksheetState = "new" | "append" | "overwrite" | "conflict" | "stale" | "untouched";
 export type TargetInfo = {
   spreadsheet_id: string | null;
   spreadsheet_url: string | null;

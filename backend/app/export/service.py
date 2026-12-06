@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.config import get_settings
 from app.export import mapping
 from app.export.layout import SheetSpec, build_workbook
+from app.export.ledger import LedgerError
 from app.export.sheets import (
     SheetsBackend, ensure_spreadsheet, legacy_managed, overwrite_conflicts, sheet_titles, write_workbook,
 )
@@ -146,7 +147,9 @@ def target_info(session: Session, backend: SheetsBackend | None) -> dict:
             "source": get_setting(session, "spreadsheet_source") or ("created" if sid else None),
             "title": None, "accessible": None, "worksheets": [], "conflicts": []}
     included, _ = load_statements(session)
-    planned = [s.title for s in build_workbook(included, mapping.load(session))] if included else []
+    specs = build_workbook(included, mapping.load(session)) if included else []
+    planned = [s.title for s in specs]
+    append_only = {s.title for s in specs if s.append_only}
     if not sid or backend is None:
         info["worksheets"] = [{"title": t, "state": "new"} for t in planned]
         return info
@@ -162,7 +165,9 @@ def target_info(session: Session, backend: SheetsBackend | None) -> dict:
     existing = sheet_titles(sheet)
     rows = []
     for t in existing:
-        if t in planned:
+        if t in append_only:
+            rows.append({"title": t, "state": "append"})
+        elif t in planned:
             rows.append({"title": t, "state": "overwrite" if t in managed else "conflict"})
         elif t in managed:
             rows.append({"title": t, "state": "stale"})
@@ -240,7 +245,7 @@ def run_export(session: Session, backend: SheetsBackend, force: bool = False,
             set_setting(session, "spreadsheet_url", spreadsheet.get("spreadsheetUrl")
                         or f"https://docs.google.com/spreadsheets/d/{new_id}/edit")
             set_setting(session, "spreadsheet_source", "created")
-            set_managed(session, new_id, set(sheet_titles(spreadsheet)))
+            set_managed(session, new_id, set(sheet_titles(spreadsheet)) - {s.title for s in specs if s.append_only})
             batch.spreadsheet_id = new_id
             session.commit()
 
@@ -253,10 +258,11 @@ def run_export(session: Session, backend: SheetsBackend, force: bool = False,
         if conflicts:
             audit(session, "export_batch", batch.id, "overwrite_confirmed", new={"worksheets": conflicts})
         # Sejak titik ini worksheet di spec dianggap milik Fira, juga jika penulisan gagal di tengah jalan.
-        set_managed(session, new_id, managed | {s.title for s in specs})
+        owned = {s.title for s in specs if not s.append_only}  # tab buku kas milik pengguna, bukan Fira
+        set_managed(session, new_id, managed | owned)
         session.commit()
         spreadsheet, rows = write_workbook(backend, spreadsheet, specs, managed | set(conflicts))
-        set_managed(session, new_id, {s.title for s in specs})
+        set_managed(session, new_id, owned)
     except OverwriteConflict:
         raise
     except Exception as exc:
@@ -266,6 +272,8 @@ def run_export(session: Session, backend: SheetsBackend, force: bool = False,
         batch.finished_at = datetime.now(timezone.utc)
         audit(session, "export_batch", batch.id, "failed", new={"error": batch.error})
         session.commit()
+        if isinstance(exc, LedgerError):
+            raise TargetError(str(exc)) from exc
         raise
 
     # Kunci dihitung dengan ID spreadsheet sebenarnya (berbeda jika spreadsheet baru dibuat).

@@ -149,6 +149,10 @@ class SheetType:
 SHEET_TYPES: dict[str, SheetType] = {
     "account": SheetType("Replika statement per rekening", "account",
                          "Satu worksheet per rekening, tata letak sama dengan E-Statement (kolom tetap)."),
+    "ledger": SheetType("Buku kas (format CDN)", "ledger",
+                        "Mengikuti format spreadsheet Anda: judul di baris 2, data mulai baris 3, kolom A–G diisi Fira "
+                        "(plus rumus H, J, R, S). Hanya MENAMBAH baris di bawah; kolom isian manual dan baris yang "
+                        "sudah ada tidak pernah ditimpa. Transaksi yang sudah ada di sheet dilewati."),
     "transaction": SheetType("Transaction", "transactions", "Semua transaksi, satu baris per transaksi."),
     "categorization": SheetType("Categorization", "transactions",
                                 "Transaksi beserta normalized description, kategori, metode, dan status review."),
@@ -190,6 +194,8 @@ def default_mapping() -> dict:
             "statement_id", "account_number", "account_name", "period", "opening_balance", "total_credit",
             "credit_count", "total_debit", "debit_count", "closing_balance", "computed_closing", "difference",
             "status", "file_name"])},
+        # Nonaktif secara bawaan: perlu satu nomor rekening (saldo berjalan satu rantai) dan nama tab Anda.
+        {"key": "ledger", "enabled": False, "title": "CDN 441", "account_number": ""},
     ]}
 
 
@@ -230,6 +236,17 @@ def validate(config: dict) -> dict:
             continue
         if not title or len(title) > 100 or _BAD_TITLE.search(title):
             raise MappingError(f"Nama worksheet {label} tidak valid (1–100 karakter, tanpa [ ] * ? : / \\).")
+        if key == "ledger":
+            acct = str(raw.get("account_number") or "").strip()
+            if len(acct) > 40 or not re.fullmatch(r"[0-9A-Za-z-]*", acct):
+                raise MappingError("Nomor rekening untuk buku kas tidak valid.")
+            if enabled:
+                low = title.lower()
+                if low in titles:
+                    raise MappingError(f"Nama worksheet “{title}” dipakai oleh {titles[low]} dan {label}.")
+                titles[low] = label
+            clean.append({"key": key, "enabled": enabled, "title": title, "account_number": acct})
+            continue
         fields = fields_for(key)
         cols = raw.get("columns")
         if not isinstance(cols, list) or not cols:

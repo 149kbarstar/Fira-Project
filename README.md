@@ -112,6 +112,26 @@ Aturan saat menulis ke spreadsheet yang sudah ada:
 - Worksheet Fira yang tidak dipakai lagi (dimatikan atau diganti nama) tidak dihapus. Isinya
   dikosongkan dan diberi catatan; Anda bisa menghapusnya sendiri.
 
+### Buku kas format CDN (tambah di bawah)
+
+Worksheet **Buku kas (format CDN)** meniru tab `CDN 441`: baris 1 dibiarkan, judul kolom di baris 2,
+data mulai baris 3. Nonaktif secara bawaan; aktifkan di Pemetaan Sheet, isi nama tab dan **nomor rekening**
+(wajib bila ada lebih dari satu rekening, karena kolom BALANCE adalah satu rantai).
+
+- Fira hanya menulis kolom A–G (YYYY, MMM, DATE, DESCRIPTION, CBG kosong, TRANSACTION AMOUNT, CR/DB) dan
+  rumus H (BALANCE), J (INCOME / OUTCOME), R, S. Kolom I, K–Q dan T–Z (isian manual dan milik pengguna) tidak
+  pernah ditulis.
+- Hanya **menambah baris di bawah**; tab tidak pernah dikosongkan atau ditimpa, dan tidak memicu konfirmasi
+  timpa. Transaksi yang sudah ada di sheet (tahun, bulan, tanggal, nominal, dan CR/DB sama) dilewati, jadi
+  ekspor ulang atau mengunggah PDF bulan lama tidak menggandakan baris.
+- Tab yang sudah ada harus punya judul YYYY/MMM/DATE/DESCRIPTION/…/TRANSACTION AMOUNT/CR/DB di baris 2;
+  jika tidak, Fira berhenti tanpa menulis apa pun.
+- Baris baru mendapat dropdown di I, J, K, M (daftar dari spreadsheet Anda, ada di `app/export/ledger.py`);
+  kolom L (Kategori Manual) sengaja tanpa dropdown.
+- Tab baru dibuat dengan warna judul, kolom beku, dan kolom T–Z tersembunyi seperti aslinya.
+- Keterangan ditulis satu baris (PDF BCA tidak menyimpan pemisah baris), berbeda dari tab asli yang
+  memakai beberapa baris.
+
 Aturan isi:
 
 - **Saldo terisi di setiap transaksi.** BCA hanya mencetak saldo di sebagian baris.

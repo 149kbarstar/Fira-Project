@@ -1,7 +1,7 @@
 """Worksheet "buku kas" dengan format spreadsheet pengguna (tab CDN 441).
 
 Tata letak: baris 1 dibiarkan, judul kolom di baris 2, data mulai baris 3. Kolom A–G
-(+ rumus H, J, R, S) diisi Fira; kolom lain (I, K–Q, T–Z) adalah isian manual atau milik
+(+ rumus H, J) diisi Fira; kolom lain (I, K–Z; R dan S hanya judul) adalah isian manual atau milik
 pengguna dan TIDAK PERNAH ditulis. Worksheet ini hanya ditambah di bawah: baris yang sudah
 ada tidak diubah, dan transaksi yang sudah ada di sheet (tanggal + nominal + CR/DB sama)
 dilewati, sehingga ekspor ulang tidak menggandakan baris.
@@ -150,7 +150,7 @@ def plan_append(values: list[list], candidates: list[LedgerRow]) -> LedgerPlan:
 def sheet_values(plan: LedgerPlan) -> dict:
     """Sel yang ditulis, per jenis: nilai biasa (RAW) dan rumus (USER_ENTERED), per rentang kolom."""
     first = plan.start_row
-    raw_rows, h, j, rs = [], [], [], []
+    raw_rows, h, j = [], [], []
     for i, r in enumerate(plan.rows):
         n = first + i
         raw_rows.append([
@@ -162,9 +162,7 @@ def sheet_values(plan: LedgerPlan) -> dict:
         else:
             h.append([f'=IF(G{n}="DB",H{n - 1}-F{n},IF(G{n}="CR",H{n - 1}+F{n},"Error"))'])
         j.append([f'=IF(G{n}="db","OUTCOME","INCOME")'])
-        rs.append([f'=SUMIFS($F${FIRST_DATA_ROW}:$F{n},$G${FIRST_DATA_ROW}:$G{n},"CR")'
-                   f'-SUMIFS($F${FIRST_DATA_ROW}:$F{n},$G${FIRST_DATA_ROW}:$G{n},"DB")', f"=H{n}-R{n}"])
-    return {"raw": raw_rows, "h": h, "j": j, "rs": rs}
+    return {"raw": raw_rows, "h": h, "j": j}
 
 
 def _grid(sheet_id: int, r0=None, r1=None, c0=None, c1=None) -> dict:
@@ -251,7 +249,6 @@ def append_rows(backend, spreadsheet: dict, title: str, a1: str, candidates: lis
         backend.values_batch_update(sid, [
             {"range": f"{a1}!H{first}:H{last}", "values": cells["h"]},
             {"range": f"{a1}!J{first}:J{last}", "values": cells["j"]},
-            {"range": f"{a1}!R{first}:S{last}", "values": cells["rs"]},
         ], value_input_option="USER_ENTERED")
         fmt += validation_requests(sheet_id, first, last)
     elif data:

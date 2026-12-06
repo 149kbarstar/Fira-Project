@@ -69,8 +69,7 @@ def test_fresh_tab_gets_header_rows_formulas_and_dropdowns(session, tmp_path):
     assert first[7] == float(st.transactions[0].running_balance)       # baris pertama: saldo dari statement
     assert vals[3][7] == '=IF(G4="DB",H3-F4,IF(G4="CR",H3+F4,"Error"))'  # selanjutnya: rumus berantai
     assert vals[3][9] == '=IF(G4="db","OUTCOME","INCOME")'
-    assert vals[3][17].startswith("=SUMIFS($F$3:$F4,") and vals[3][18] == "=H4-R4"
-    assert all(len(r) <= 19 and not any(r[8:9] + r[10:17]) for r in vals[2:])  # kolom manual tidak ditulis
+    assert all(len(r) <= 10 and not any(r[8:9]) for r in vals[2:])  # kolom manual tidak ditulis
     assert "USER_ENTERED" in fake.input_options
 
     cols = {r["setDataValidation"]["range"]["startColumnIndex"] for r in fake.requests if "setDataValidation" in r}
@@ -97,7 +96,7 @@ def test_existing_tab_is_only_appended_to_and_manual_cells_survive(session, tmp_
     assert after[:4] == before  # baris lama, termasuk isian manual dan rumus, tidak berubah
     assert len(after) == 4 + 6  # 7 transaksi sampel, 1 sudah ada di sheet (BIAYA ADM 30/09 30.000)
     assert after[4][:3] == [2025, "SEP", "02"] and after[4][7].startswith('=IF(G5="DB",H4-F5')
-    assert all(len(r) <= 19 for r in after[4:])  # baris baru hanya berisi A–S; kolom manual tidak ditulis
+    assert all(len(r) <= 10 for r in after[4:])  # baris baru hanya berisi A–J; kolom manual tidak ditulis
     assert [r[8] if len(r) > 8 else "" for r in after[4:]] == [""] * 6  # I kosong
 
     # Ekspor ulang tidak menggandakan baris.

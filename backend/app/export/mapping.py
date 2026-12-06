@@ -151,7 +151,7 @@ SHEET_TYPES: dict[str, SheetType] = {
                          "Satu worksheet per rekening, tata letak sama dengan E-Statement (kolom tetap)."),
     "ledger": SheetType("Buku kas (format CDN)", "ledger",
                         "Mengikuti format spreadsheet Anda: judul di baris 2, data mulai baris 3, kolom A–G diisi Fira "
-                        "(plus rumus H, J, R, S). Hanya MENAMBAH baris di bawah; kolom isian manual dan baris yang "
+                        "(plus rumus H dan J). Hanya MENAMBAH baris di bawah; kolom isian manual dan baris yang "
                         "sudah ada tidak pernah ditimpa. Transaksi yang sudah ada di sheet dilewati."),
     "transaction": SheetType("Transaction", "transactions", "Semua transaksi, satu baris per transaksi."),
     "categorization": SheetType("Categorization", "transactions",

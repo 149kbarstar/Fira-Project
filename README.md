@@ -119,7 +119,7 @@ data mulai baris 3. Nonaktif secara bawaan; aktifkan di Pemetaan Sheet, isi nama
 (wajib bila ada lebih dari satu rekening, karena kolom BALANCE adalah satu rantai).
 
 - Fira hanya menulis kolom A–G (YYYY, MMM, DATE, DESCRIPTION, CBG kosong, TRANSACTION AMOUNT, CR/DB) dan
-  rumus H (BALANCE), J (INCOME / OUTCOME), R, S. Kolom I, K–Q dan T–Z (isian manual dan milik pengguna) tidak
+  rumus H (BALANCE) dan J (INCOME / OUTCOME). Kolom I, K–Z (R dan S hanya judul) (isian manual dan milik pengguna) tidak
   pernah ditulis.
 - Hanya **menambah baris di bawah**; tab tidak pernah dikosongkan atau ditimpa, dan tidak memicu konfirmasi
   timpa. Transaksi yang sudah ada di sheet (tahun, bulan, tanggal, nominal, dan CR/DB sama) dilewati, jadi
